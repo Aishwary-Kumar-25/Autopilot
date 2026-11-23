@@ -297,6 +297,25 @@ def _c_speed_between(tel, c):
     return ok, "ground speed %.2f..%.2f m/s (allowed %s..%s)" % (min(s), max(s), c.get("min", "-"), c.get("max", "-"))
 
 
+def _c_est(tel, c):
+    """A firmware estimator field (est.<key>) within min..max: every sample in the window,
+    or with any: true at least one (an event, e.g. GPS glitch detected by t)."""
+    key = c["key"]
+    w = _window(tel, c, default_to=c.get("by"))
+    lo, hi = float(c.get("min", -1e18)), float(c.get("max", 1e18))
+    vals = [(m["t"], float(m["est"].get(key, float("nan")))) for m in w]
+    if not vals:
+        return False, "no data in window"
+    ok_t = [t for t, v in vals if lo <= v <= hi]
+    rng = "%s..%s" % (c.get("min", "-"), c.get("max", "-"))
+    if c.get("any"):
+        return bool(ok_t), ("est.%s in %s from t=%.2f" % (key, rng, ok_t[0]) if ok_t
+                            else "est.%s never in %s (last %g)" % (key, rng, vals[-1][1]))
+    bad = [(t, v) for t, v in vals if not (lo <= v <= hi)]
+    return not bad, ("est.%s stayed in %s" % (key, rng) if not bad
+                     else "est.%s = %g at t=%.2f (allowed %s)" % (key, bad[0][1], bad[0][0], rng))
+
+
 CHECKS = {
     "reached_alt": _c_reached_alt,               # min, by
     "alt_between": _c_alt_between,               # from, to, min, max   (true altitude, m)
@@ -314,6 +333,7 @@ CHECKS = {
     "speed_between": _c_speed_between,           # min, max, from, to
     "heading_change": _c_heading_change,         # min_deg, max_deg, [direction right|left], from, to
     "touchdown_speed_below": _c_touchdown_speed_below,  # mps
+    "est": _c_est,                               # key (est.<key>), min, max, from, to/by, [any]
 }
 
 

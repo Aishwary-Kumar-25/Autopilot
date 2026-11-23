@@ -482,5 +482,17 @@ There is no flight hardware yet, so testing moved into simulation. Full guide:
   a NaN IMU and a stale (dropped-out) IMU could each make the gyro consistency
   check mark the good IMU DEGRADED, so the failsafe cut the motors in flight;
   ALT_HOLD climbed away when the baro died; rover HEADING_HOLD ignored steering.
-- **Still open**: GPS velocity spoofing tilts the estimate 10-15° (no innovation
-  gate yet); baro loss needs a GPS-altitude fallback in the estimator.
+- **GPS glitch / spoofing rejection** (commit after the simulator): each GPS fix
+  is checked against the IMU dead-reckoned velocity (1.5 m/s gate, grows with
+  acceleration) and position (10 m). A jump the IMU didn't feel is rejected, not
+  used for tilt aiding, counted (`VehicleState::gps_glitches`) and reported to
+  the GCS. A spoofed 3 m/s + 36 m jump: tilt error 12° before, 0.4° after.
+  Persistently inconsistent for 5 s: re-reference to GPS. Slow drag-off
+  spoofing is not caught (needs an independent reference).
+- **GPS altitude backs up the baro**: the GPS-to-baro offset is learned in
+  flight; on baro loss GPS altitude is the height reference (`alt_source` 1), so
+  ALT_HOLD keeps holding (±0.8 m over 30 s in SITL). Scenario
+  `quad_baro_failure` 10/10 randomized, was 3/10.
+- Tests: `tests/test_gps_consistency.cpp`; scenarios `quad_gps_spoof` (no longer
+  a known issue) and `quad_baro_failure` check both, and `quad_hover`,
+  `quad_wind_gust`, `quad_motor_failure` check for false GPS alarms.

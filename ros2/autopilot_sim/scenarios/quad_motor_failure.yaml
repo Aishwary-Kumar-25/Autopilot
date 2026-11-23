@@ -17,3 +17,4 @@ checks:
   - {check: failsafe, action: LAND, reason: motor, from: "{fault_t}"}
   - {check: max_tilt_below, deg: 45}
   - {check: touchdown_speed_below, mps: 3.0}
+  - {check: est, key: gps_glitches, max: 0}             # no false GPS alarm

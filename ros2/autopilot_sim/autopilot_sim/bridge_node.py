@@ -402,6 +402,17 @@ class AutopilotBridge(Node):
         s.values = [KeyValue(key="faults", value=m.get("faults", "")),
                     KeyValue(key="active_imu", value=m["active"].get("imu", ""))]
         arr.status.append(s)
+        est = m.get("est", {})
+        s = DiagnosticStatus()
+        s.name = "autopilot/estimator"
+        src = {0: "baro", 1: "GPS (baro lost)"}.get(est.get("alt_source"), "none")
+        s.level = DiagnosticStatus.ERROR if est.get("gps_rejected") else (
+            DiagnosticStatus.OK if est.get("alt_source") == 0 else DiagnosticStatus.WARN)
+        s.message = ("GPS rejected (glitch/spoofing), " if est.get("gps_rejected") else "") + "height: " + src
+        s.values = [KeyValue(key="gps_glitches", value=str(est.get("gps_glitches", 0))),
+                    KeyValue(key="tilt_aiding", value=str(est.get("tilt_aiding", ""))),
+                    KeyValue(key="attitude_source", value=str(est.get("att_source", "")))]
+        arr.status.append(s)
         return arr
 
 

@@ -1,5 +1,5 @@
 name: quad_baro_failure
-description: The barometer dies in ALT_HOLD. The quad must not climb away or fall out of the sky.
+description: The barometer dies in ALT_HOLD. GPS altitude takes over as the height reference, so the quad keeps holding its altitude.
 vehicle: quad
 mode: alt_hold
 duration: 35
@@ -14,5 +14,7 @@ events:
 checks:
   - {check: reached_alt, min: 3, by: 8}
   - {check: max_tilt_below, deg: 25}
-  - {check: alt_between, from: "{fault_t}", to: 35, max: 10}
-  - {check: touchdown_speed_below, mps: 2.5}
+  - {check: alt_between, from: "{fault_t}", to: 35, min: 2.0, max: 7}
+  - {check: est, key: alt_source, min: 1, max: 1, from: "{fault_t} + 1", to: 35}
+  - {check: est, key: alt_valid, min: 1, from: "{fault_t} + 1", to: 35}
+  - {check: alt_error_below, m: 2.5, from: "{fault_t}", to: 35}

@@ -313,7 +313,9 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
     if (cmd == "baro_offset") { if (!(in >> _s.baro->offset_m)) { msg = "usage: baro_offset metres"; return false; } return true; }
     if (cmd == "baro_noise") { if (!(in >> _s.baro->noise_m)) { msg = "usage: baro_noise metres"; return false; } return true; }
     if (cmd == "gps_noise") {
-        if (!(in >> _s.gps->pos_noise >> _s.gps->vel_noise)) { msg = "usage: gps_noise pos_m vel_m_s"; return false; }
+        if (!(in >> _s.gps->pos_noise >> _s.gps->vel_noise)) { msg = "usage: gps_noise pos_m vel_m_s [alt_m]"; return false; }
+        double a;
+        if (in >> a) _s.gps->alt_noise = a;
         return true;
     }
     if (cmd == "gyro_bias" || cmd == "accel_noise") {
@@ -445,6 +447,9 @@ void SimBridge::send_telemetry() {
     j.key("pos_valid"); j.boolean(st.position_valid);
     j.key("att_source"); j.num(st.attitude_source);
     j.key("tilt_aiding"); j.num(st.tilt_aiding);
+    j.key("alt_source"); j.num(st.alt_source);
+    j.key("gps_rejected"); j.boolean(st.gps_rejected);
+    j.key("gps_glitches"); j.num(st.gps_glitches);
     j.end_obj();
 
     // Raw sensor readings, exactly what the firmware's drivers handed to the estimator.

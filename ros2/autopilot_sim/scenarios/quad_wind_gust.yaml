@@ -19,3 +19,4 @@ checks:
   - {check: alt_between, from: 8, to: 30, min: 1.5, max: 10}
   - {check: max_tilt_below, deg: 35}
   - {check: failsafe, action: NONE}
+  - {check: est, key: gps_glitches, max: 0}             # no false GPS alarm

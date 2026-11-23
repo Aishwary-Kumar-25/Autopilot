@@ -1,10 +1,5 @@
 name: quad_gps_spoof
-description: A spoofer drags the GPS velocity by a few m/s while the quad hovers. GPS velocity aids the tilt estimate, so a lying GPS must not tip the quad over.
-known_issue: >-
-  Not fixed yet. The estimator uses GPS velocity for tilt aiding without checking it
-  against the IMU (no innovation gate), so a spoofed velocity pulls roll/pitch off
-  by 10-15 deg. Fix idea: reject GPS velocity whose innovation is too large and
-  flag it (ties in with the GPS spoofing detection work).
+description: A spoofer suddenly shifts the GPS velocity by a few m/s and the position by 36 m while the quad hovers. GPS velocity aids the tilt estimate, so the FC must notice the jump the IMU didn't feel, reject it and not tip over.
 vehicle: quad
 mode: alt_hold
 duration: 35
@@ -24,3 +19,5 @@ checks:
   - {check: max_tilt_below, deg: 25}
   - {check: alt_between, from: 8, to: 35, min: 2.0, max: 9}
   - {check: failsafe, action: NONE}
+  - {check: est, key: gps_glitches, max: 0, to: "{fault_t} - 0.5"}     # no false alarm before
+  - {check: est, key: gps_rejected, min: 1, any: true, from: "{fault_t}", by: "{fault_t} + 1"}

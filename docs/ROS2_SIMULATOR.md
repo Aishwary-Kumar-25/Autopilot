@@ -101,21 +101,20 @@ ros2 run autopilot_sim run_scenarios quad_gps_loss -v   # one, every check print
 Example output:
 
 ```
-PASS   quad_imu_failover                    1501 samples
-PASS   quad_motor_failure                   1751 samples
-XFAIL  quad_gps_spoof                       1751 samples
-        known issue: Not fixed yet. The estimator uses GPS velocity for tilt aiding without ...
-        FAIL tilt_error_below       worst roll/pitch estimate error 12.58 deg (limit 8)
-13/14 passed (1 known issue) in 2.8 s
+PASS  quad_gps_loss                        2001 samples
+PASS  quad_gps_spoof                       1751 samples
+PASS  quad_hover                           2001 samples
+...
+14/14 passed in 3.0 s
 ```
 
 | Scenario | Vehicle | What happens | What must hold |
 |---|---|---|---|
 | `quad_hover` | quad | Take off, hover, land, disarm (baseline) | altitude window, estimate errors, soft touchdown |
 | `quad_gps_loss` | quad | GPS receiver dies in a hover | keeps altitude and attitude on IMU + baro |
-| `quad_gps_spoof` | quad | GPS position and velocity spoofed | tilt estimate stays right (**known issue**) |
+| `quad_gps_spoof` | quad | GPS velocity jumps 2-4 m/s and the fix 36 m (spoofer) | FC flags the GPS within 1 s, tilt estimate stays right, no false alarm before |
 | `quad_imu_failover` | quad | IMU0 drops out, freezes or returns NaN | switches to IMU1 within 2 s, keeps flying |
-| `quad_baro_failure` | quad | Barometer dies in ALT_HOLD | no fly-away, no crash |
+| `quad_baro_failure` | quad | Barometer dies in ALT_HOLD | GPS altitude takes over, altitude held within 2-7 m |
 | `quad_compass_interference` | quad | Strong magnetic disturbance | roll/pitch unaffected |
 | `quad_wind_gust` | quad | 6 m/s gust for 5 s | estimate and altitude hold up |
 | `quad_rc_loss` | quad | Radio link lost | failsafe LAND, soft touchdown, disarm |
@@ -154,7 +153,7 @@ checks:
 known_issue: optional; the scenario reports XFAIL instead of failing the suite
 ```
 
-Checks: `reached_alt`, `alt_between`, `depth_between`, `tilt_error_below`,
+Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejected, min: 1, any: true, by: 12}`), `reached_alt`, `alt_between`, `depth_between`, `tilt_error_below`,
 `yaw_error_below`, `alt_error_below`, `max_tilt_below`, `failsafe`
 (`action: NONE|LAND|TERMINATE`, optional `reason`), `armed`, `disarmed_by`,
 `motor_failed`, `active_sensor`, `moved`, `speed_between`, `heading_change`
@@ -276,7 +275,7 @@ simulated time t.
 | `gps_offset n e d`, `gps_vel_offset n e d` | GPS error or spoofing (m, m/s) |
 | `mag_interference x y z`, `baro_offset m` | compass disturbance (gauss), baro drift |
 | `gyro_bias imu x y z`, `accel_noise imu sd` | residual gyro bias (rad/s), vibration (m/s²) |
-| `gps_noise pos vel`, `baro_noise m` | sensor noise levels |
+| `gps_noise pos vel [alt]`, `baro_noise m` | sensor noise levels (m, m/s) |
 | `motor <n> <health>` | motor n (1-based): 0 = dead, 0.5 = damaged prop |
 | `wind n e d`, `current n e`, `mass kg`, `max_thrust N` | environment and airframe |
 | `battery_used mAh` | drain the simulated battery |
@@ -358,9 +357,8 @@ Fixed in this commit, each with a regression test in `tests/test_sim_found_bugs.
    terminated. Non-finite readings are now left out of the comparison.
 2. **ALT_HOLD climbed away when the baro died** (+14 m in 20 s). Without an
    altitude estimate, the fallback treated mid stick as 50 % collective. Now
-   mid stick keeps the collective that was holding altitude. This is still
-   open loop, so randomized runs can drift by about 1 m/s. The real fix is a
-   second height source (GPS altitude) in the estimator.
+   mid stick keeps the collective that was holding altitude. That is only the
+   last resort now: see 6 below.
 3. **Rover HEADING_HOLD ignored the steering stick.** Steering now passes
    through, and the vehicle holds the new heading when the stick is released.
 4. **An IMU that stopped sending could still cut the motors** (found in Gazebo,
@@ -370,11 +368,29 @@ Fixed in this commit, each with a regression test in `tests/test_sim_found_bugs.
    IMU and the failsafe terminated at 4 m. A stale IMU is now left out of the
    comparison.
 
-Still open, shown by the scenarios:
-- **GPS spoofing tilts the attitude estimate by 10–15°** (`quad_gps_spoof`,
-  marked `known_issue`). GPS velocity is used for tilt aiding without an
-  innovation check. This ties in with the GPS spoofing detection work.
-- Baro loss: needs a GPS-altitude fallback in the estimator (see 2).
+5. **A spoofed GPS tilted the attitude estimate by 10–15°** (`quad_gps_spoof`).
+   GPS velocity aids the tilt estimate, and nothing checked it against the
+   IMU. Now every fix is compared with the IMU dead-reckoned velocity and
+   position; a jump the accelerometer didn't feel (> 1.5 m/s, or > 10 m) is
+   rejected, the tilt windows that span it are dropped, and the GCS gets
+   "GPS glitch: fix disagrees with IMU, ignored". The tilt comparison has its
+   own gate as well. Tilt error with a 3 m/s + 36 m spoof: 12° before, 0.4°
+   after (`tests/test_gps_consistency.cpp`). If the GPS stays inconsistent for
+   5 s, the estimate re-references to it (a GPS that really jumped, e.g. after
+   multipath). Limit: a spoofer that drags the solution slowly enough to look
+   like real motion is not caught; that needs an independent reference
+   (drag-model airspeed, vision, a second receiver).
+6. **Baro loss left ALT_HOLD open loop.** While the baro works, the estimator
+   now learns the offset between GPS altitude and its own height; when the baro
+   fails, GPS altitude takes over (slower filter, GPS height is noisier; the
+   sim GPS now has realistic height noise and wander). 30 s without a baro:
+   altitude held within ±0.8 m. Randomized `quad_baro_failure`: 10/10 (was 3/10).
+
+Not false alarms: 140 randomized runs of all scenarios show no GPS glitch except
+in `quad_gps_spoof`, and the C++ test flies full-stick bangs with 10, 5 and 1 Hz
+receivers and lands while drifting without one.
+
+Still open:
 - There is no auto-disarm after a normal landing. Only the failsafe disarms by
   itself.
 

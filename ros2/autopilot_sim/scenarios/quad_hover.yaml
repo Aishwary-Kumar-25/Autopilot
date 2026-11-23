@@ -29,3 +29,4 @@ checks:
   - {check: failsafe, action: NONE}
   - {check: touchdown_speed_below, mps: 2.0}
   - {check: armed, at: 39, value: false}
+  - {check: est, key: gps_glitches, max: 0}             # no false GPS alarm
