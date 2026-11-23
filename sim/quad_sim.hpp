@@ -315,6 +315,9 @@ public:
     uint32_t period_ms = 100;
     uint32_t latency_ms = 100;
     double vel_noise = 0.05, pos_noise = 0.3;
+    // GPS height is worse than horizontal: white noise plus a slow wander (Gauss-Markov,
+    // alt_drift m rms with a 30 s correlation time), like a real receiver.
+    double alt_noise = 0.4, alt_drift = 0.8;
 
     // Position error added to every fix (NED, m): multipath, or a spoofer walking the fix away.
     V3 pos_offset;
@@ -358,7 +361,11 @@ public:
         const V3 p = s->pos + pos_offset, v = s->vel + vel_offset;
         _data.latitude_deg = HOME_LAT + (p.x + _ctx->noise(pos_noise)) / R / d2r;
         _data.longitude_deg = HOME_LON + (p.y + _ctx->noise(pos_noise)) / (R * std::cos(HOME_LAT * d2r)) / d2r;
-        _data.altitude_msl_m = float(120.0 - p.z);
+        {
+            const double tau = 30.0, dts = period_ms * 1e-3;
+            _alt_wander += -_alt_wander * dts / tau + _ctx->noise(alt_drift * std::sqrt(2.0 * dts / tau));
+        }
+        _data.altitude_msl_m = float(120.0 - p.z + _alt_wander + _ctx->noise(alt_noise));
         _data.velocity_ned = math::Vector3f(float(v.x + _ctx->noise(vel_noise)),
                                             float(v.y + _ctx->noise(vel_noise)),
                                             float(v.z + _ctx->noise(vel_noise)));
@@ -373,6 +380,7 @@ public:
     bool has_3d_fix() const override { return _data.fix_type >= 3; }
 
 private:
+    double _alt_wander{0.0};
     struct Snap { uint32_t t_ms{0}; V3 pos, vel; };
     static constexpr int HIST = 128;
     SimContext* _ctx;

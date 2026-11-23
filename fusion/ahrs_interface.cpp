@@ -89,6 +89,13 @@ void SensorFusion::reset() {
     _baro_ref_set = false;
     _baro_ref_src = nullptr;
     _last_gps_ms = 0;
+    _last_gps_ok_ms = 0;
+    _gps_reject_since_ms = 0;
+    _gps_alt_ref_set = false;
+    _gps_alt_offset = 0.0f;
+    _last_gps_alt_ms = 0;
+    _alt_wz = ALT_WZ_BARO;
+    _alt_estimator.set_natural_frequency(ALT_WZ_BARO);
     _gps_lin_accel = math::Vector3f(0, 0, 0);
     for (int i = 0; i < SF_BUCKETS; ++i) {
         _sf_sum[i] = math::Vector3f(0, 0, 0);
@@ -494,6 +501,14 @@ void SensorFusion::gps_tilt_correction(const GpsVel& k) {
     math::Vector3f f_gps = k.v - j->v;
     f_gps.z = (k.has_vz && j->has_vz) ? f_gps.z - G * T : f_ins.z; // no vertical velocity: horizontal only
 
+    // Innovation gate: the GPS velocity change must match what the IMU felt. A tilt
+    // error of theta shows up as g*theta here, so this only refuses corrections larger
+    // than ~24 deg, i.e. a GPS that jumped (glitch, spoofer), not a tilt to fix.
+    {
+        const math::Vector3f d = f_gps - f_ins;
+        if (std::sqrt(d.x * d.x + d.y * d.y) > GPS_TILT_INNOV_GATE * T) return;
+    }
+
     const float n_ins = f_ins.length(), n_gps = f_gps.length();
     if (n_ins < 0.5f * G * T || n_ins > 1.5f * G * T || n_gps < 0.5f * G * T || n_gps > 1.5f * G * T) return;
 
@@ -514,12 +529,34 @@ void SensorFusion::gps_tilt_correction(const GpsVel& k) {
     _have_gps_corr = true;
 }
 
+bool SensorFusion::gps_usable() const {
+    auto* gps = _sensors ? _sensors->get_active_gps() : nullptr;
+    return gps && _sensors->has_healthy_gps() && gps->has_3d_fix();
+}
+
 void SensorFusion::update_altitude(float dt) {
     if (!_sensors || !_state.attitude_valid) return;
 
     // NED z is down, so upward acceleration is -z
     const float accel_z_up = -_state.linear_accel_ned.z;
     _alt_estimator.predict(accel_z_up, dt);
+
+    // Latest GPS altitude, if the fix is usable and not rejected as inconsistent.
+    bool gps_alt_new = false;
+    float gps_alt_msl = 0.0f;
+    if (gps_usable() && !_state.gps_rejected) {
+        const auto& d = _sensors->get_active_gps()->get_data();
+        gps_alt_msl = d.altitude_msl_m;
+        gps_alt_new = d.timestamp_ms != _last_gps_alt_ms && std::isfinite(gps_alt_msl);
+        if (gps_alt_new) _last_gps_alt_ms = d.timestamp_ms;
+    }
+
+    auto set_wz = [&](float wz) {
+        if (_alt_wz != wz) {
+            _alt_wz = wz;
+            _alt_estimator.set_natural_frequency(wz);
+        }
+    };
 
     auto* baro = _sensors->get_active_baro();
     if (baro && _sensors->has_healthy_baro()) {
@@ -530,18 +567,38 @@ void SensorFusion::update_altitude(float dt) {
             _baro_ref_set = true;
             _baro_ref_src = baro;
             _alt_estimator.reset(0.0f);
-        } else if (baro != _baro_ref_src) {
-            // Failover to another barometer: two baros can disagree by metres (own
-            // ground reference, offset, temperature). Re-reference the new one to the
-            // current estimate so the altitude stays continuous instead of stepping,
-            // which would make ALT_HOLD climb or dive.
+        } else if (baro != _baro_ref_src || _state.alt_source != 0) {
+            // Failover to another barometer (or back from GPS height): two height sources
+            // can disagree by metres (own ground reference, offset, temperature).
+            // Re-reference the new one to the current estimate so the altitude stays
+            // continuous instead of stepping, which would make ALT_HOLD climb or dive.
             _baro_ref_alt = measured_alt - _alt_estimator.get_altitude();
             _baro_ref_src = baro;
         }
+        set_wz(ALT_WZ_BARO);
         _alt_estimator.correct(measured_alt - _baro_ref_alt, dt);
         _state.altitude_valid = true;
+        _state.alt_source = 0;
+        // Learn where GPS altitude sits relative to our (baro) height, slowly.
+        if (gps_alt_new) {
+            const float off = gps_alt_msl - _alt_estimator.get_altitude();
+            if (!_gps_alt_ref_set) {
+                _gps_alt_offset = off;
+                _gps_alt_ref_set = true;
+            } else {
+                _gps_alt_offset += (off - _gps_alt_offset) * std::min(1.0f, 0.1f / GPS_ALT_REF_TAU_S);
+            }
+        }
+    } else if (_gps_alt_ref_set && gps_usable() && !_state.gps_rejected) {
+        // Baro lost: GPS altitude is the height reference. Slower filter (GPS height is
+        // noisier); the accelerometer carries the short term.
+        set_wz(ALT_WZ_GPS);
+        _alt_estimator.correct(gps_alt_msl - _gps_alt_offset, dt);
+        _state.altitude_valid = true;
+        _state.alt_source = 1;
     } else {
         _state.altitude_valid = false;
+        _state.alt_source = 255;
     }
 
     _state.altitude_m = _alt_estimator.get_altitude();
@@ -554,11 +611,12 @@ void SensorFusion::update_position(float dt) {
     if (!_sensors || !_state.attitude_valid) return;
 
     auto* gps = _sensors->get_active_gps();
-    const bool gps_ok = gps && _sensors->has_healthy_gps() && gps->has_3d_fix();
+    const bool gps_ok = gps_usable();
 
-    // Dead-reckon with accel between GPS samples, but only briefly: without GPS the
-    // integrated accel bias makes velocity grow without bound.
-    if (_have_home && _now_ms - _last_gps_ms < DEAD_RECKON_MS) {
+    // Dead-reckon with accel between accepted GPS samples, but only briefly: without
+    // GPS the integrated accel bias makes velocity grow without bound.
+    const bool dead_reckoning = _have_home && _now_ms - _last_gps_ok_ms < DEAD_RECKON_MS;
+    if (dead_reckoning) {
         _state.velocity_ned.x += _state.linear_accel_ned.x * dt;
         _state.velocity_ned.y += _state.linear_accel_ned.y * dt;
         _state.position_ned.x += _state.velocity_ned.x * dt;
@@ -569,37 +627,109 @@ void SensorFusion::update_position(float dt) {
 
     if (!gps_ok) {
         _state.position_valid = false;
+        _state.gps_rejected = false;
+        _gps_reject_since_ms = 0;
         _gps_lin_accel = math::Vector3f(0, 0, 0);
         _gps_lin_valid = false;
         return;
     }
-    _gps_lin_valid = true;
     const auto& d = gps->get_data();
+    const double R = 6378137.0, d2r = 3.14159265358979323846 / 180.0;
     if (!_have_home) {
         _home_lat = d.latitude_deg;
         _home_lon = d.longitude_deg;
         _have_home = true;
         _state.position_ned.x = _state.position_ned.y = 0.0f;
     }
+    const float n = static_cast<float>((d.latitude_deg - _home_lat) * d2r * R);
+    const float e = static_cast<float>((d.longitude_deg - _home_lon) * d2r * R * std::cos(_home_lat * d2r));
 
     if (d.timestamp_ms != _last_gps_ms) {
+        _last_gps_ms = d.timestamp_ms;
+        // Consistency with the IMU: while dead reckoning from the last accepted fix, a
+        // GPS velocity or position jump the accelerometer didn't feel is a glitch or a
+        // spoofer. The gate grows with acceleration (the fix is ~latency old).
+        bool reject = false;
+        if (dead_reckoning) {
+            const float ah = std::sqrt(_state.linear_accel_ned.x * _state.linear_accel_ned.x +
+                                       _state.linear_accel_ned.y * _state.linear_accel_ned.y);
+            const float vgate = GPS_VEL_GATE + ah * (static_cast<float>(_gps_delay_ms) * 1e-3f + 0.05f);
+            const float dvx = d.velocity_ned.x - _state.velocity_ned.x, dvy = d.velocity_ned.y - _state.velocity_ned.y;
+            const float dpx = n - _state.position_ned.x, dpy = e - _state.position_ned.y;
+            reject = (d.has_velocity_ned && dvx * dvx + dvy * dvy > vgate * vgate) ||
+                     dpx * dpx + dpy * dpy > GPS_POS_GATE * GPS_POS_GATE ||
+                     !std::isfinite(dvx + dvy + dpx + dpy);
+        }
+        // Exception: a vehicle that hits the ground (or a wall) stops dead, and the short,
+        // clipped impact barely shows in the integrated accelerometer. A fix that says
+        // "stopped" near the ground is believed.
+        if (reject && !_state.gps_rejected) {
+            const float gv2 = d.velocity_ned.x * d.velocity_ned.x + d.velocity_ned.y * d.velocity_ned.y;
+            const bool near_ground = !_state.altitude_valid || _state.altitude_m < 2.0f;
+            const float dpx = n - _state.position_ned.x, dpy = e - _state.position_ned.y;
+            if (near_ground && gv2 < 0.5f * 0.5f && dpx * dpx + dpy * dpy < GPS_POS_GATE * GPS_POS_GATE) {
+                reject = false;
+                _state.velocity_ned.x = d.velocity_ned.x;
+                _state.velocity_ned.y = d.velocity_ned.y;
+                _prev_gps_vel = d.velocity_ned;
+                _gps_count = _gps_head = 0;
+            }
+        }
+        if (reject) {
+            if (!_state.gps_rejected) {
+                _state.gps_rejected = true;
+                _gps_reject_since_ms = d.timestamp_ms;
+                ++_state.gps_glitches;
+            }
+            // Tilt windows spanning the jump must never be used.
+            _gps_count = _gps_head = 0;
+            _gps_lin_valid = false;
+            _gps_lin_accel = math::Vector3f(0, 0, 0);
+            if (d.timestamp_ms - _gps_reject_since_ms < GPS_RESET_MS) {
+                // Keep dead reckoning on the IMU (it gives up after DEAD_RECKON_MS).
+                _state.position_valid = dead_reckoning;
+                return;
+            }
+            // Inconsistent for GPS_RESET_MS: the GPS is self-consistent, we are not
+            // (e.g. it really jumped after multipath). Re-reference to it.
+            _state.position_ned.x = n;
+            _state.position_ned.y = e;
+            _state.velocity_ned.x = d.velocity_ned.x;
+            _state.velocity_ned.y = d.velocity_ned.y;
+            _prev_gps_vel = d.velocity_ned;
+            _last_gps_ok_ms = d.timestamp_ms;
+            _state.gps_rejected = false;
+            _state.position_valid = true;
+            return;
+        }
+        if (_state.gps_rejected || !dead_reckoning) {
+            // First accepted fix after a rejection or a gap: take it as is.
+            _state.gps_rejected = false;
+            _state.position_ned.x = n;
+            _state.position_ned.y = e;
+            _state.velocity_ned.x = d.velocity_ned.x;
+            _state.velocity_ned.y = d.velocity_ned.y;
+            _prev_gps_vel = d.velocity_ned;
+        }
         // GPS-derived linear acceleration (horizontal), used to clean the gravity reference
-        if (_last_gps_ms != 0) {
-            const float gdt = static_cast<float>(d.timestamp_ms - _last_gps_ms) * 1e-3f;
+        if (_last_gps_ok_ms != 0) {
+            const float gdt = static_cast<float>(d.timestamp_ms - _last_gps_ok_ms) * 1e-3f;
             if (gdt > 0.02f && gdt < 1.0f) {
                 math::Vector3f a = (d.velocity_ned - _prev_gps_vel) / gdt;
                 a.z = d.has_velocity_ned ? a.z : 0.0f;
                 _gps_lin_accel = _gps_lin_accel + (a - _gps_lin_accel) * 0.5f;
+                _gps_lin_valid = true;
             }
         }
         gps_tilt_correction(GpsVel{d.timestamp_ms, d.velocity_ned, d.has_velocity_ned});
         _prev_gps_vel = d.velocity_ned;
-        _last_gps_ms = d.timestamp_ms;
+        _last_gps_ok_ms = d.timestamp_ms;
+    }
+    if (_state.gps_rejected) {
+        _state.position_valid = _now_ms - _last_gps_ok_ms < DEAD_RECKON_MS;
+        return;
     }
 
-    const double R = 6378137.0, d2r = 3.14159265358979323846 / 180.0;
-    const float n = static_cast<float>((d.latitude_deg - _home_lat) * d2r * R);
-    const float e = static_cast<float>((d.longitude_deg - _home_lon) * d2r * R * std::cos(_home_lat * d2r));
     const float kp = std::min(1.0f, 0.5f * dt), kv = std::min(1.0f, 1.0f * dt);
     _state.position_ned.x += kp * (n - _state.position_ned.x);
     _state.position_ned.y += kp * (e - _state.position_ned.y);

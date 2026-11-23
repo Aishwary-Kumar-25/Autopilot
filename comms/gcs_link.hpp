@@ -135,6 +135,8 @@ private:
     const vehicles::VehicleBase* _last_vehicle{nullptr};
     bool _last_armed{false};
     control::FailsafeAction _last_fs{control::FailsafeAction::NONE};
+    bool _last_gps_rejected{false};
+    uint8_t _last_alt_source{0};
     bool _sensor_callback_installed{false};
 
     // Battery

@@ -457,6 +457,20 @@ void GcsLink::detect_events() {
         }
         _last_fs = fs;
     }
+
+    // Estimator: GPS rejected as inconsistent (glitch / spoofing), height source changes.
+    const auto& st = _vm->get_latest_state();
+    if (st.gps_rejected != _last_gps_rejected) {
+        send_statustext(st.gps_rejected ? MAV_SEVERITY_CRITICAL : MAV_SEVERITY_NOTICE,
+                        st.gps_rejected ? "GPS glitch: fix disagrees with IMU, ignored" : "GPS consistent again");
+        _last_gps_rejected = st.gps_rejected;
+    }
+    if (st.alt_source != _last_alt_source) {
+        send_statustext(st.alt_source == 0 ? MAV_SEVERITY_NOTICE : MAV_SEVERITY_WARNING,
+                        st.alt_source == 0 ? "Height: baro" : st.alt_source == 1 ? "Height: GPS (baro lost)"
+                                                                                  : "Height: no reference");
+        _last_alt_source = st.alt_source;
+    }
 }
 
 // ---------------------------------------------------------------- transmit

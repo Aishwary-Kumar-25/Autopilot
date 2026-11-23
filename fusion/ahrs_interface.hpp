@@ -61,8 +61,20 @@ struct ComplementaryAttitude {
  *    subtracted from the accelerometer (a deliberately different method).
  *  - Selector: if the two disagree on tilt by > SWITCH_DEG for > SWITCH_TIME_S, the
  *    one closer to the (filtered) accelerometer tilt wins. NaN always loses.
- *  - Altitude: 3rd-order baro/accel complementary filter.
+ *  - Altitude: 3rd-order baro/accel complementary filter. While the baro works, the
+ *    offset between GPS altitude and the estimate is learned; if the baro fails, GPS
+ *    altitude (minus that offset) takes over as the height reference, with a slower
+ *    filter because GPS height is noisier.
  *  - Horizontal position/velocity: GPS (relative to the first fix) blended with accel.
+ *  - GPS consistency (glitches, spoofing): every new fix is compared with the IMU
+ *    dead-reckoned velocity and position. A jump the IMU didn't feel (velocity off by
+ *    more than GPS_VEL_GATE, position by more than GPS_POS_GATE) is rejected: it is not
+ *    blended, not used for tilt aiding, and the tilt windows that span it are dropped.
+ *    The tilt comparison has its own gate (GPS_TILT_INNOV_GATE). If GPS stays
+ *    inconsistent for GPS_RESET_MS the estimate is reset to it (a real GPS that jumped,
+ *    e.g. after multipath); the event is counted in VehicleState::gps_glitches.
+ *    Limit: a spoofer that drags the solution slowly (below what the IMU can tell
+ *    apart from tilt) is not caught by this.
  */
 class SensorFusion {
 public:
@@ -123,6 +135,16 @@ public:
     // innovation is a transient or a model error, not gyro drift).
     static constexpr float BIAS_LEARN_MAX_DRAG_INNOV = 0.6f; // m/s
 
+    // GPS consistency gates
+    static constexpr float GPS_VEL_GATE = 1.5f;          // m/s horizontal, + latency * accel
+    static constexpr float GPS_POS_GATE = 10.0f;         // m horizontal
+    static constexpr float GPS_TILT_INNOV_GATE = 4.0f;   // m/s^2: GPS vs IMU acceleration over a tilt window (~24 deg)
+    static constexpr uint32_t GPS_RESET_MS = 5000;       // persistently inconsistent: accept GPS again (re-reference)
+    // GPS altitude as the backup height reference
+    static constexpr float GPS_ALT_REF_TAU_S = 10.0f;    // offset learning while the baro works
+    static constexpr float ALT_WZ_BARO = 2.5f;           // altitude filter natural frequency (rad/s)
+    static constexpr float ALT_WZ_GPS = 0.8f;
+
     enum class TiltAiding : uint8_t { ACCEL = 0, DRAG = 1, GPS = 2 };
 
     SensorFusion(drivers::SensorManager* sensor_manager);
@@ -134,6 +156,9 @@ public:
     uint32_t estimator_switches() const { return _switches; }
     /** True while the primary attitude is being corrected from GPS velocity. */
     bool gps_aiding() const { return _gps_aiding; }
+    /** True while new GPS fixes are rejected as inconsistent with the IMU. */
+    bool gps_rejected() const { return _state.gps_rejected; }
+    uint32_t gps_glitches() const { return _state.gps_glitches; }
     /** GPS output latency (receiver dependent). The tilt comparison is shifted by this much. */
     void set_gps_delay_ms(uint32_t ms) { _gps_delay_ms = ms; }
 
@@ -180,7 +205,14 @@ private:
     // GPS
     bool _have_home{false};
     double _home_lat{0.0}, _home_lon{0.0};
-    uint32_t _last_gps_ms{0};
+    uint32_t _last_gps_ms{0};       // newest GPS sample seen (accepted or not)
+    uint32_t _last_gps_ok_ms{0};    // newest accepted GPS sample
+    uint32_t _gps_reject_since_ms{0};
+    // GPS altitude backup
+    bool _gps_alt_ref_set{false};
+    float _gps_alt_offset{0.0f};    // GPS MSL altitude - estimated altitude, learned while the baro works
+    uint32_t _last_gps_alt_ms{0};
+    float _alt_wz{ALT_WZ_BARO};
     math::Vector3f _prev_gps_vel{0, 0, 0};
     math::Vector3f _gps_lin_accel{0, 0, 0};
     bool _gps_lin_valid{false};
@@ -248,6 +280,7 @@ private:
     void update_attitude(float dt);
     void update_altitude(float dt);
     void update_position(float dt);
+    bool gps_usable() const;
     void gps_tilt_correction(const GpsVel& sample);
     void mag_heading_correction(const math::Vector3f& mag, float dt);
     float drag_velocity_from_accel(float f) const;

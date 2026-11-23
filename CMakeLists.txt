@@ -180,6 +180,11 @@ if(BUILD_TESTS)
     target_link_libraries(test_sim_found_bugs PRIVATE autopilot_core pthread)
     add_test(NAME test_sim_found_bugs COMMAND test_sim_found_bugs)
 
+    # GPS glitch / spoofing rejection, GPS altitude as the baro backup
+    add_executable(test_gps_consistency tests/test_gps_consistency.cpp)
+    target_link_libraries(test_gps_consistency PRIVATE autopilot_core pthread)
+    add_test(NAME test_gps_consistency COMMAND test_gps_consistency)
+
     # MAVLink codec (golden frames from pymavlink) + GCS link behaviour
     add_executable(test_mavlink tests/test_mavlink.cpp)
     target_link_libraries(test_mavlink PRIVATE autopilot_core pthread)
