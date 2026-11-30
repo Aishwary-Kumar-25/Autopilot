@@ -477,7 +477,14 @@ int main(int argc, char** argv) {
         }
 
         // Bridge: commands (incl. scheduled ones) and telemetry, at the time of this tick.
-        if (bridge) bridge->update(sim_seconds());
+        if (bridge) {
+            bridge->update(sim_seconds());
+            // Flat out (--speedup 0): don't run away from a client that can't keep up.
+            while (speedup <= 0.0 && !physics && !g_stop && !env.quit && bridge->too_far_ahead(sim_seconds())) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                bridge->update(sim_seconds());
+            }
+        }
 
         // Physics for one flight-loop period.
         if (physics) {

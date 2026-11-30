@@ -406,12 +406,20 @@ class AutopilotBridge(Node):
         s = DiagnosticStatus()
         s.name = "autopilot/estimator"
         src = {0: "baro", 1: "GPS (baro lost)"}.get(est.get("alt_source"), "none")
-        s.level = DiagnosticStatus.ERROR if est.get("gps_rejected") else (
+        s.level = DiagnosticStatus.ERROR if _truthy(est.get("gps_rejected")) else (
             DiagnosticStatus.OK if est.get("alt_source") == 0 else DiagnosticStatus.WARN)
-        s.message = ("GPS rejected (glitch/spoofing), " if est.get("gps_rejected") else "") + "height: " + src
+        if _truthy(est.get("gps_spoof")):
+            gps = "GPS ignored until landed (disagrees with drag model: slow spoofing?), "
+        elif _truthy(est.get("gps_rejected")):
+            gps = "GPS rejected (glitch/spoofing), "
+        else:
+            gps = ""
+        s.message = gps + "height: " + src
         s.values = [KeyValue(key="gps_glitches", value=str(est.get("gps_glitches", 0))),
                     KeyValue(key="tilt_aiding", value=str(est.get("tilt_aiding", ""))),
-                    KeyValue(key="attitude_source", value=str(est.get("att_source", "")))]
+                    KeyValue(key="attitude_source", value=str(est.get("att_source", ""))),
+                    KeyValue(key="gps_spoof_suspected", value=str(_truthy(est.get("gps_spoof")))),
+                    KeyValue(key="drag_tilt_disagree_deg", value="%.2f" % _f(est.get("drag_disagree")))]
         arr.status.append(s)
         return arr
 

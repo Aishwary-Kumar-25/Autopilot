@@ -38,6 +38,8 @@ struct VehicleState {
     uint8_t alt_source{0};        // height reference: 0 = barometer, 1 = GPS altitude (baro lost), 255 = none
     bool gps_rejected{false};     // GPS fix/velocity currently rejected as inconsistent with the IMU
     uint32_t gps_glitches{0};     // how many times GPS was rejected (glitch or spoofing), since boot
+    bool gps_spoof_suspected{false}; // slow spoofing: drag model disagrees with the GPS-aided tilt; GPS ignored until landed
+    float drag_tilt_disagree_deg{0.0f}; // tilt error the rotor-drag model sees in the current attitude (multirotor in air)
     uint32_t last_update_ms{0};
 };
 

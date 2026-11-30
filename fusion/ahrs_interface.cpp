@@ -111,6 +111,10 @@ void SensorFusion::reset() {
     _drag_active = false;
     _drag_vel = _drag_innov = _drag_vm_lp = _drag_lin_body = math::Vector3f(0, 0, 0);
     _gps_lin_valid = false;
+    _drag_disagree = math::Vector3f(0, 0, 0);
+    _drag_trust_s = _spoof_time_s = _gust_hold_s = 0.0f;
+    _drag_innov_slow = math::Vector3f(0, 0, 0);
+    _gps_tilt_suspect = false;
 }
 
 math::Vector3f SensorFusion::body_to_ned(const math::Vector3f& v_body) const {
@@ -213,6 +217,36 @@ void SensorFusion::update_attitude(float dt) {
     // The observer runs whenever a multirotor flies (so it is converged the moment GPS
     // drops out) but only steers the attitude without GPS.
     if (mc_in_air) drag_observer(gyro, accel, drag_tilt, dt);
+
+    // Slow GPS spoofing: a spoofer that drags the solution gently stays inside the
+    // per-fix consistency gates, but its fake acceleration tilts the GPS-aided attitude.
+    // The rotor-drag model doesn't use GPS: if it sees a tilt error the GPS doesn't
+    // fix, stop trusting the GPS.
+    // Near the ground (landing, ground effect, touchdown) the drag model doesn't hold.
+    const bool clear_of_ground = _state.altitude_valid && _state.altitude_m > SPOOF_MIN_ALT_M;
+    _drag_trust_s = (mc_in_air && _drag_active && clear_of_ground && gyro.length() < DRAG_TRUST_RATE)
+                        ? _drag_trust_s + dt : 0.0f;
+    const bool drag_trusted = _drag_trust_s > DRAG_TRUST_S;
+    if (_gps_aiding && drag_trusted && _state.drag_tilt_disagree_deg > SPOOF_TILT_DEG) {
+        _spoof_time_s += dt;
+    } else {
+        _spoof_time_s = 0.0f;
+    }
+    if (!_gps_tilt_suspect && _spoof_time_s > SPOOF_TIME_S) {
+        _gps_tilt_suspect = true;
+        _have_gps_corr = false;          // stop GPS tilt aiding now; drag aiding takes over
+        _gps_aiding = false;
+        if (!_state.gps_rejected) {
+            _state.gps_rejected = true;
+            ++_state.gps_glitches;
+        }
+        _gps_reject_since_ms = _now_ms;
+        _gps_count = _gps_head = 0;
+        _gps_lin_valid = false;
+        _gps_lin_accel = math::Vector3f(0, 0, 0);
+    }
+    if (!mc_in_air) _gps_tilt_suspect = false; // landed (or disarmed): GPS is checked from scratch again
+    _state.gps_spoof_suspected = _gps_tilt_suspect;
     _tilt_aiding = _gps_aiding ? TiltAiding::GPS : (drag_tilt ? TiltAiding::DRAG : TiltAiding::ACCEL);
     _q_pred = propagate_gyro(q_start, gyro, dt);
     _q_pred_valid = true;
@@ -320,6 +354,8 @@ void SensorFusion::drag_observer(const math::Vector3f& gyro, const math::Vector3
         _drag_vel = q.rotate_vector(vm);
         _drag_vel.z = vz_meas;
         _drag_innov = math::Vector3f(0, 0, 0);
+        _drag_innov_slow = math::Vector3f(0, 0, 0);
+        _gust_hold_s = 0.0f;
         _drag_vm_lp = vm;
         _drag_lin_body = math::Vector3f(0, 0, 0);
         _drag_active = true;
@@ -361,6 +397,20 @@ void SensorFusion::drag_observer(const math::Vector3f& gyro, const math::Vector3
     const math::Vector3f inn(vm.x - vb.x, vm.y - vb.y, 0.0f);
     _drag_innov += (inn - _drag_innov) * (dt / (DRAG_INNOV_TAU_S + dt));
     const math::Vector3f e = q.rotate_vector(_drag_innov);
+
+    // Tilt error the drag model sees in the current attitude: with a tilt error d the
+    // integrated velocity drifts at g*d and the observer settles at an innovation of
+    // g*d/DRAG_VEL_GAIN. Slowly low-passed (gusts and manoeuvres average out).
+    _drag_innov_slow += (_drag_innov - _drag_innov_slow) * (dt / (GUST_SLOW_TAU_S + dt));
+    if ((_drag_innov - _drag_innov_slow).length() > GUST_INNOV_JUMP) _gust_hold_s = GUST_HOLD_S;
+    else if (_gust_hold_s > 0.0f) _gust_hold_s -= dt;
+    if (_drag_time_s > DRAG_SETTLE_S && _gust_hold_s <= 0.0f) {
+        const math::Vector3f d(e.x * DRAG_VEL_GAIN * gs / G, e.y * DRAG_VEL_GAIN * gs / G, 0.0f);
+        _drag_disagree += (d - _drag_disagree) * (dt / (DRAG_DISAGREE_TAU_S + dt));
+    } else {
+        _drag_disagree = math::Vector3f(0, 0, 0);
+    }
+    _state.drag_tilt_disagree_deg = _drag_disagree.length() * 180.0f / PI_F;
 
     _drag_time_s += dt;
     if (_drag_cal_enabled && _drag_time_s > DRAG_SETTLE_S) drag_calibration(gyro, accel, dt);
@@ -646,6 +696,13 @@ void SensorFusion::update_position(float dt) {
 
     if (d.timestamp_ms != _last_gps_ms) {
         _last_gps_ms = d.timestamp_ms;
+        if (_gps_tilt_suspect) {
+            // Slow spoofing suspected: the GPS is not used again in this flight (the
+            // spoofer would just carry on). The GCS has been told; land.
+            _state.gps_rejected = true;
+            _state.position_valid = _now_ms - _last_gps_ok_ms < DEAD_RECKON_MS;
+            return;
+        }
         // Consistency with the IMU: while dead reckoning from the last accepted fix, a
         // GPS velocity or position jump the accelerometer didn't feel is a glitch or a
         // spoofer. The gate grows with acceleration (the fix is ~latency old).

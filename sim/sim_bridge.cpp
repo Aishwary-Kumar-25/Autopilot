@@ -191,6 +191,14 @@ void SimBridge::handle_line(const std::string& line) {
         send_ack(line, true, "scheduled");
         return;
     }
+    // Flow control: "seen <t>" = the client has processed telemetry up to t. Silent
+    // (no ack), so it costs nothing at high rates.
+    if (line.rfind("seen ", 0) == 0) {
+        _seen_t = std::atof(line.c_str() + 5);
+        _flow = true;
+        _seen_wall = std::chrono::steady_clock::now();
+        return;
+    }
     // A command that acts now (anything but hello / ping / at, incl. "start") lets
     // simulated time run. Scheduled commands don't: "at 0 ..." runs while waiting.
     if (line != "hello" && line != "ping") _started = true;
@@ -308,6 +316,15 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         return true;
     }
     if (cmd == "gps_offset") { if (!read_v3(_s.gps->pos_offset)) { msg = "usage: gps_offset n e d"; return false; } return true; }
+    if (cmd == "gps_drag") {
+        // gps_drag a_n a_e [max_speed]: slow spoofer, fake velocity grows at (a_n, a_e) m/s^2
+        double an, ae;
+        if (!(in >> an >> ae)) { msg = "usage: gps_drag accel_n accel_e [max_speed]"; return false; }
+        _s.gps->drag_accel = sim::V3(an, ae, 0.0);
+        double mx;
+        if (in >> mx) _s.gps->drag_max_speed = mx;
+        return true;
+    }
     if (cmd == "gps_vel_offset") { if (!read_v3(_s.gps->vel_offset)) { msg = "usage: gps_vel_offset n e d"; return false; } return true; }
     if (cmd == "mag_interference") { if (!read_v3(_s.mag->interference)) { msg = "usage: mag_interference x y z (gauss)"; return false; } return true; }
     if (cmd == "baro_offset") { if (!(in >> _s.baro->offset_m)) { msg = "usage: baro_offset metres"; return false; } return true; }
@@ -378,7 +395,7 @@ std::string SimBridge::active_faults() const {
     if (_s.mag->fault() != Fault::NONE) add(std::string("mag:") + fault_name(_s.mag->fault()));
     if (_s.mag->interference.norm() > 0) add("mag:interference");
     if (_s.gps->fault() != Fault::NONE) add(std::string("gps:") + fault_name(_s.gps->fault()));
-    if (_s.gps->pos_offset.norm() > 0 || _s.gps->vel_offset.norm() > 0) add("gps:spoof");
+    if (_s.gps->pos_offset.norm() > 0 || _s.gps->vel_offset.norm() > 0 || _s.gps->drag_accel.norm() > 0) add("gps:spoof");
     for (int i = 0; i < 16; ++i) {
         if (_env.motor_health[i] < 1.0) {
             char b[32];
@@ -450,6 +467,8 @@ void SimBridge::send_telemetry() {
     j.key("alt_source"); j.num(st.alt_source);
     j.key("gps_rejected"); j.boolean(st.gps_rejected);
     j.key("gps_glitches"); j.num(st.gps_glitches);
+    j.key("drag_disagree"); j.num(st.drag_tilt_disagree_deg);
+    j.key("gps_spoof"); j.boolean(st.gps_spoof_suspected);
     j.end_obj();
 
     // Raw sensor readings, exactly what the firmware's drivers handed to the estimator.

@@ -1,0 +1,26 @@
+name: quad_gps_drag
+description: A slow spoofer drags the GPS solution away (the fake velocity grows by a fraction of a m/s every second and the fake track stays self-consistent) while the quad hovers. There is no jump for the per-fix gate to see; the rotor-drag model must catch the tilt error the fake acceleration causes, and the FC must then ignore the GPS.
+vehicle: quad
+mode: alt_hold
+duration: 45
+vars:
+  fault_t: [10, 15]
+  an: [0.5, 1.0]             # spoofed acceleration, m/s^2
+  ae: [-0.5, 0.5]
+setup:
+  - wind 1 0 0
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: "{fault_t}", cmd: "gps_drag {an} {ae} 15"}
+checks:
+  - {check: tilt_error_below, deg: 7, to: "{fault_t} + 8"}     # ~ spoofed accel / g until caught
+  - {check: tilt_error_below, deg: 2, from: "{fault_t} + 8"}    # then the drag model holds it
+  - {check: est, key: gps_spoof, min: 1, any: true, from: "{fault_t}", by: "{fault_t} + 6"}
+  - {check: est, key: gps_spoof, min: 1, from: "{fault_t} + 6", to: 45}            # stays ignored
+  - {check: max_tilt_below, deg: 25}
+  - {check: alt_between, from: 8, to: 45, min: 2.0, max: 9}
+  - {check: failsafe, action: NONE}
+  - {check: est, key: gps_glitches, max: 0, to: "{fault_t} - 0.5"}     # no false alarm before

@@ -108,7 +108,24 @@ public:
     // level the gains scale with sqrt(ref / noise), down to DRAG_MIN_GAIN_SCALE.
     static constexpr float DRAG_NOISE_REF = 0.15f;       // m/s^2 rms per sample
     static constexpr float DRAG_MIN_GAIN_SCALE = 0.3f;
-    static constexpr float DRAG_MAX_AIRSPEED = 25.0f;    // beyond this the model is not trusted
+    static constexpr float DRAG_MAX_AIRSPEED = 25.0f;
+    static constexpr float DRAG_DISAGREE_TAU_S = 2.0f;  // low-pass on the drag-implied tilt error
+    // Slow GPS drag-off spoofing (multirotor in the air): the GPS-aided attitude and the
+    // drag model disagree on tilt by more than SPOOF_TILT_DEG for SPOOF_TIME_S while the
+    // drag model is trustworthy (no fast rotation for DRAG_TRUST_S).
+    static constexpr float SPOOF_TILT_DEG = 1.8f;
+    static constexpr float SPOOF_TIME_S = 1.0f;
+    static constexpr float DRAG_TRUST_RATE = 1.0f;      // rad/s
+    static constexpr float DRAG_TRUST_S = 3.0f;
+    // A gust is a step in airspeed the accelerometers didn't see coming: the drag
+    // innovation jumps. A tilt error makes it grow slowly. On a jump the drag
+    // tilt evidence is thrown away for GUST_HOLD_S.
+    static constexpr float GUST_SLOW_TAU_S = 1.0f;
+    static constexpr float GUST_INNOV_JUMP = 0.5f;      // m/s, fast minus slow innovation
+    static constexpr float GUST_HOLD_S = 3.0f;
+    static constexpr float SPOOF_MIN_ALT_M = 1.5f;      // below this the check is off
+    // Once caught, the GPS stays rejected until the vehicle has landed: a spoofer that
+    // stops accelerating still leaves a fake position behind.    // beyond this the model is not trusted
     // Right after take-off the airspeed can jump (wind the ground was holding back):
     // correct velocity only, fast, before trusting the observer for tilt.
     static constexpr float DRAG_SETTLE_S = 1.5f;
@@ -158,6 +175,8 @@ public:
     bool gps_aiding() const { return _gps_aiding; }
     /** True while new GPS fixes are rejected as inconsistent with the IMU. */
     bool gps_rejected() const { return _state.gps_rejected; }
+    /** True while GPS is suspected of slowly dragging the attitude (drag model disagrees). */
+    bool gps_tilt_suspect() const { return _gps_tilt_suspect; }
     uint32_t gps_glitches() const { return _state.gps_glitches; }
     /** GPS output latency (receiver dependent). The tilt comparison is shifted by this much. */
     void set_gps_delay_ms(uint32_t ms) { _gps_delay_ms = ms; }
@@ -271,6 +290,12 @@ private:
     math::Vector3f _drag_innov{0, 0, 0};      // low-passed body X/Y innovation
     math::Vector3f _drag_vm_lp{0, 0, 0};      // drag-measured body velocity (X/Y), low-passed
     math::Vector3f _drag_lin_body{0, 0, 0};   // attitude-independent body accel from the drag model
+    math::Vector3f _drag_disagree{0, 0, 0};   // slow low-pass of the drag-implied tilt error (earth X/Y, rad)
+    float _drag_trust_s{0.0f};                // time without fast rotation
+    math::Vector3f _drag_innov_slow{0, 0, 0}; // slower low-pass of the drag innovation (gust detector)
+    float _gust_hold_s{0.0f};                 // > 0: the air mass just changed, drag tilt evidence is void
+    float _spoof_time_s{0.0f};                // time the GPS-aided tilt has disagreed with the drag model
+    bool _gps_tilt_suspect{false};            // GPS velocity not used for tilt / position (slow spoofing)
 
     // Baro reference
     bool _baro_ref_set{false};

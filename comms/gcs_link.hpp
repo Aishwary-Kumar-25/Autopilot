@@ -136,6 +136,7 @@ private:
     bool _last_armed{false};
     control::FailsafeAction _last_fs{control::FailsafeAction::NONE};
     bool _last_gps_rejected{false};
+    bool _last_gps_spoof{false};
     uint8_t _last_alt_source{0};
     bool _sensor_callback_installed{false};
 

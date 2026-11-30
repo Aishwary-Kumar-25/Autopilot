@@ -29,7 +29,7 @@ and the vehicle are simulated. On top of that there are three layers:
                                          or Gazebo Harmonic + ardupilot_gazebo (iris)
 ```
 
-Everything here was run before it was committed: the scenario suite, 140
+Everything here was run before it was committed: the scenario suite, 300
 randomized runs, the ROS 2 node inside ROS 2 Jazzy (topics, services, rosbag),
 and the firmware flying the Gazebo Harmonic iris quad through the
 ardupilot_gazebo plugin.
@@ -105,7 +105,7 @@ PASS  quad_gps_loss                        2001 samples
 PASS  quad_gps_spoof                       1751 samples
 PASS  quad_hover                           2001 samples
 ...
-14/14 passed in 3.0 s
+15/15 passed in 3.5 s
 ```
 
 | Scenario | Vehicle | What happens | What must hold |
@@ -113,6 +113,7 @@ PASS  quad_hover                           2001 samples
 | `quad_hover` | quad | Take off, hover, land, disarm (baseline) | altitude window, estimate errors, soft touchdown |
 | `quad_gps_loss` | quad | GPS receiver dies in a hover | keeps altitude and attitude on IMU + baro |
 | `quad_gps_spoof` | quad | GPS velocity jumps 2-4 m/s and the fix 36 m (spoofer) | FC flags the GPS within 1 s, tilt estimate stays right, no false alarm before |
+| `quad_gps_drag` | quad | A slow spoofer drags the GPS away at 0.5-1 m/s² (passes the per-fix checks) | FC catches it within 6 s from the rotor-drag model, ignores GPS until landed, tilt error < 2° afterwards |
 | `quad_imu_failover` | quad | IMU0 drops out, freezes or returns NaN | switches to IMU1 within 2 s, keeps flying |
 | `quad_baro_failure` | quad | Barometer dies in ALT_HOLD | GPS altitude takes over, altitude held within 2-7 m |
 | `quad_compass_interference` | quad | Strong magnetic disturbance | roll/pitch unaffected |
@@ -273,6 +274,7 @@ simulated time t.
 | `sticks r p y t [f l]`, `rc off\|on\|release` | pilot input; `rc off` simulates losing the radio |
 | `fault imu0\|imu1\|imu\|baro\|mag\|gps none\|dropout\|stuck\|nan\|gyro_offset` | sensor faults |
 | `gps_offset n e d`, `gps_vel_offset n e d` | GPS error or spoofing (m, m/s) |
+| `gps_drag a_n a_e [max]` | slow spoofer: the fake GPS velocity grows at a m/s² up to max m/s (default 5) |
 | `mag_interference x y z`, `baro_offset m` | compass disturbance (gauss), baro drift |
 | `gyro_bias imu x y z`, `accel_noise imu sd` | residual gyro bias (rad/s), vibration (m/s²) |
 | `gps_noise pos vel [alt]`, `baro_noise m` | sensor noise levels (m, m/s) |
@@ -284,6 +286,12 @@ simulated time t.
 The `autopilot_sitl` options for this are `--bridge PORT`, `--bridge-rate HZ`,
 `--speedup X`, `--seed N`, `--gcs off`, `--physics json[:HOST:PORT]` and
 `--json-pwm MIN:MAX`. See `autopilot_sitl --help`.
+
+Flow control: a client can send `seen <t>` (the newest telemetry time it has
+read). With `--speedup 0` the SITL then never runs more than 1 s of simulated
+time ahead of it, so telemetry is not lost when the machine is busy (8 parallel
+runs used to drop the last seconds of some runs). The Python client does this
+on its own; a client that sends nothing is not slowed down.
 
 ---
 
@@ -377,18 +385,40 @@ Fixed in this commit, each with a regression test in `tests/test_sim_found_bugs.
    own gate as well. Tilt error with a 3 m/s + 36 m spoof: 12° before, 0.4°
    after (`tests/test_gps_consistency.cpp`). If the GPS stays inconsistent for
    5 s, the estimate re-references to it (a GPS that really jumped, e.g. after
-   multipath). Limit: a spoofer that drags the solution slowly enough to look
-   like real motion is not caught; that needs an independent reference
-   (drag-model airspeed, vision, a second receiver).
+   multipath). A spoofer that drags the solution slowly is caught by 7 below.
 6. **Baro loss left ALT_HOLD open loop.** While the baro works, the estimator
    now learns the offset between GPS altitude and its own height; when the baro
    fails, GPS altitude takes over (slower filter, GPS height is noisier; the
    sim GPS now has realistic height noise and wander). 30 s without a baro:
    altitude held within ±0.8 m. Randomized `quad_baro_failure`: 10/10 (was 3/10).
 
-Not false alarms: 140 randomized runs of all scenarios show no GPS glitch except
-in `quad_gps_spoof`, and the C++ test flies full-stick bangs with 10, 5 and 1 Hz
-receivers and lands while drifting without one.
+7. **A slow spoofer tilted the estimate by about 4° and pushed the quad the
+   wrong way** (`quad_gps_drag`). Dragging the GPS solution at 0.5-1 m/s²
+   stays inside the per-fix gates of 5, but GPS tilt aiding believes the fake
+   acceleration. The rotor-drag model doesn't use the GPS at all: a tilt error
+   makes the velocity it integrates drift away from the airspeed it reads off
+   the accelerometers. Its view of the tilt error (`drag_tilt_disagree_deg`)
+   is low-passed over 2 s; above 1.8° for 1 s, while the vehicle is above
+   1.5 m, not rotating fast and has had the drag model running for 3 s, the GPS
+   is ignored until the vehicle has landed (a fake position doesn't go away when
+   the spoofer stops accelerating). The drag model then holds the tilt and the
+   GCS gets "GPS vs drag tilt mismatch: GPS ignored (spoof?)". A gust is a jump
+   in airspeed the accelerometers didn't predict: when the drag innovation jumps
+   (fast minus slow low-pass > 0.5 m/s), the evidence is thrown away for 3 s.
+   Before that rule, every 6 m/s gust in `quad_wind_gust` raised the alarm.
+   Results: 30/30 randomized slow spoofs caught, 3.2-4.2 s after the start,
+   tilt error from 2 s after that 0.4-1.4°; regression test in
+   `tests/test_gps_consistency.cpp` (also three gusts that must not trigger it).
+   Limits: multirotors only (the drag model needs rotor drag); a spoofer slower
+   than about 0.3 m/s² stays below the threshold (its tilt error is under 2°);
+   a compass that is badly wrong (more than about 150°) also makes GPS tilt
+   aiding wrong, and that is flagged the same way (seen in 4 of 30 runs of
+   `quad_compass_interference` with the strongest interference).
+
+Not false alarms: 300 randomized runs of all scenarios show no GPS glitch or
+spoof alarm except in the two spoofing scenarios, and the C++ test flies
+full-stick bangs with 10, 5 and 1 Hz receivers and lands while drifting without
+one.
 
 Still open:
 - There is no auto-disarm after a normal landing. Only the failsafe disarms by

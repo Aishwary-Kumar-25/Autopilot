@@ -323,6 +323,11 @@ public:
     V3 pos_offset;
     // Velocity error added to every fix (NED, m/s), e.g. a spoofer dragging the solution.
     V3 vel_offset;
+    // Slow "drag-off" spoofer: the fake velocity grows at drag_accel (m/s^2) up to
+    // drag_max_speed, and the fake position follows it, so the spoofed track stays
+    // self-consistent (no jump for a simple consistency gate to see).
+    V3 drag_accel;
+    double drag_max_speed = 5.0;
 
     explicit SimGPS(SimContext* ctx) : _ctx(ctx) { _health = drivers::SensorHealth::HEALTHY; }
     const char* name() const override { return "SIM_GPS"; }
@@ -337,6 +342,14 @@ public:
         _hist[_head] = {now, _ctx->model->pos, _ctx->model->vel};
         _head = (_head + 1) % HIST;
         if (_sample_count > 0 && now - _last_ms < period_ms) return true;
+        if (drag_accel.norm() > 0 && _last_ms != 0) {
+            const double dts = (now - _last_ms) * 1e-3;
+            V3 v = vel_offset + drag_accel * dts;
+            const double sp = v.norm();
+            if (sp > drag_max_speed) v = v * (drag_max_speed / sp);
+            pos_offset = pos_offset + (vel_offset + v) * (0.5 * dts);
+            vel_offset = v;
+        }
         _last_ms = now;
         // Newest truth sample that is at least latency_ms old.
         const Snap* s = nullptr;

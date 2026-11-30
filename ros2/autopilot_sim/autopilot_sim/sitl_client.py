@@ -67,6 +67,7 @@ class SitlClient:
         self.sock = None
         self._log = None
         self.last_telem = None
+        self._seen_sent = -1.0
 
     # ---- lifecycle ----
     def start(self, timeout=10.0):
@@ -148,4 +149,12 @@ class SitlClient:
                 continue
             if msg.get("type") == "telem":
                 self.last_telem = msg
+                # Flow control: tell the SITL how far we got, so at --speedup 0 it never
+                # runs so far ahead that the UDP buffer overflows.
+                if msg["t"] - self._seen_sent >= 0.2:
+                    self._seen_sent = msg["t"]
+                    try:
+                        self.send("seen %.3f" % msg["t"])
+                    except OSError:
+                        pass
             yield msg

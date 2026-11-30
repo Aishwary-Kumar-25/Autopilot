@@ -460,9 +460,15 @@ void GcsLink::detect_events() {
 
     // Estimator: GPS rejected as inconsistent (glitch / spoofing), height source changes.
     const auto& st = _vm->get_latest_state();
+    if (st.gps_spoof_suspected != _last_gps_spoof) {
+        if (st.gps_spoof_suspected) send_statustext(MAV_SEVERITY_CRITICAL, "GPS vs drag tilt mismatch: GPS ignored (spoof?)");
+        _last_gps_spoof = st.gps_spoof_suspected;
+    }
     if (st.gps_rejected != _last_gps_rejected) {
-        send_statustext(st.gps_rejected ? MAV_SEVERITY_CRITICAL : MAV_SEVERITY_NOTICE,
-                        st.gps_rejected ? "GPS glitch: fix disagrees with IMU, ignored" : "GPS consistent again");
+        if (!st.gps_spoof_suspected || !st.gps_rejected) {
+            send_statustext(st.gps_rejected ? MAV_SEVERITY_CRITICAL : MAV_SEVERITY_NOTICE,
+                            st.gps_rejected ? "GPS glitch: fix disagrees with IMU, ignored" : "GPS consistent again");
+        }
         _last_gps_rejected = st.gps_rejected;
     }
     if (st.alt_source != _last_alt_source) {

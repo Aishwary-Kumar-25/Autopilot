@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 /**
  * Simulator bridge: a UDP side channel of autopilot_sitl for test harnesses,
  * ROS 2 (ros2/autopilot_sim) and data collection. Test/SITL only.
@@ -86,6 +87,17 @@ public:
      * script can queue all its "at" commands first, even at --speedup 0.
      */
     bool started() const { return _started; }
+    /**
+     * Flow control at --speedup 0: true while simulated time is more than
+     * MAX_AHEAD_S ahead of what the client reported with "seen <t>" (so its UDP
+     * buffer can't overflow and drop telemetry). Never waits for a client that went
+     * silent for a second, or one that never sends "seen".
+     */
+    bool too_far_ahead(double t) const {
+        return _flow && t - _seen_t > MAX_AHEAD_S &&
+               std::chrono::steady_clock::now() - _seen_wall < std::chrono::seconds(5); // a client that went quiet for 5 s is gone
+    }
+    static constexpr double MAX_AHEAD_S = 1.0;
 
 private:
     vehicles::VehicleManager& _vm;
@@ -100,6 +112,9 @@ private:
     std::vector<Scheduled> _queue;
     uint64_t _seq{0};
     bool _started{false};
+    bool _flow{false};
+    double _seen_t{0.0};
+    std::chrono::steady_clock::time_point _seen_wall{};
 
     void handle_line(const std::string& line);
     void send_ack(const std::string& cmd, bool ok, const std::string& msg);

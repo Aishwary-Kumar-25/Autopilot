@@ -7,6 +7,10 @@
  *     jump is rejected (the IMU didn't feel it) and counted as a GPS glitch.
  *  2. No false alarms while flying hard: full-stick roll/pitch bangs, 1 Hz and
  *     5 Hz receivers, a landing while drifting.
+ *  4. Slow spoofing: the GPS solution is dragged away at 0.7 m/s^2, gently enough to
+ *     pass the per-fix gates. Its fake acceleration tilts the GPS-aided attitude; the
+ *     rotor-drag model (no GPS in it) sees the tilt error and the GPS is ignored until
+ *     landing (scenario quad_gps_drag). A 6 m/s gust must not look like spoofing.
  *  3. Baro failure in ALT_HOLD: GPS altitude (offset learned while the baro worked)
  *     becomes the height reference, so the quad keeps holding altitude instead of
  *     drifting open loop (scenario quad_baro_failure).
@@ -75,6 +79,46 @@ int main() {
             const auto g = r.vm->get_fusion()->gps_glitches();
             std::printf("  hard flying + drifting landing, %u ms GPS: glitches %u (on ground %d)\n", p, g, r.quad.on_ground);
             CHECK(g == 0);
+            CHECK(!r.vm->get_latest_state().gps_spoof_suspected);
+        }
+    }
+    {
+        Rig r(true);
+        r.quad.wind = sim::V3(1.0, 0.0, 0.0);
+        climb_and_hold(r);
+        r.run(4.0);
+        CHECK(!r.vm->get_latest_state().gps_spoof_suspected);
+        r.gps->drag_accel = sim::V3(0.7, 0.3, 0.0);
+        r.gps->drag_max_speed = 15.0;
+        double worst = 0.0, caught = -1.0;
+        for (int i = 0; i < 250 * 20; ++i) {      // 20 s
+            r.step();
+            if (caught < 0 && r.vm->get_latest_state().gps_spoof_suspected) caught = i / 250.0;
+            if (caught >= 0 && i / 250.0 > caught + 2.0) worst = std::fmax(worst, r.est_err_deg());
+        }
+        const auto& st = r.vm->get_latest_state();
+        std::printf("  slow spoof (0.76 m/s^2): caught after %.1f s, tilt error afterwards %.2f deg, still ignored %d\n",
+                    caught, worst, st.gps_spoof_suspected);
+        CHECK(caught > 0.0 && caught < 8.0);
+        CHECK(worst < 2.0);
+        CHECK(st.gps_spoof_suspected && st.gps_rejected);
+        CHECK(r.vm->is_armed());
+    }
+    {
+        const double gusts[][2] = {{6, 0}, {-4, 4}, {0, -6}};
+        for (const auto& gu : gusts) {
+            Rig r(true);
+            climb_and_hold(r);
+            r.run(4.0);
+            r.quad.wind = sim::V3(gu[0], gu[1], 0.0);
+            r.run(5.0);
+            r.quad.wind = sim::V3(0, 0, 0);
+            r.run(8.0);
+            const auto& st = r.vm->get_latest_state();
+            std::printf("  gust %.0f/%.0f m/s: spoof alarm %d, glitches %u\n", gu[0], gu[1], st.gps_spoof_suspected,
+                        r.vm->get_fusion()->gps_glitches());
+            CHECK(!st.gps_spoof_suspected);
+            CHECK(r.vm->get_fusion()->gps_glitches() == 0);
         }
     }
     {

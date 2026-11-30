@@ -488,7 +488,7 @@ There is no flight hardware yet, so testing moved into simulation. Full guide:
   used for tilt aiding, counted (`VehicleState::gps_glitches`) and reported to
   the GCS. A spoofed 3 m/s + 36 m jump: tilt error 12° before, 0.4° after.
   Persistently inconsistent for 5 s: re-reference to GPS. Slow drag-off
-  spoofing is not caught (needs an independent reference).
+  spoofing is caught by the next item.
 - **GPS altitude backs up the baro**: the GPS-to-baro offset is learned in
   flight; on baro loss GPS altitude is the height reference (`alt_source` 1), so
   ALT_HOLD keeps holding (±0.8 m over 30 s in SITL). Scenario
@@ -496,3 +496,16 @@ There is no flight hardware yet, so testing moved into simulation. Full guide:
 - Tests: `tests/test_gps_consistency.cpp`; scenarios `quad_gps_spoof` (no longer
   a known issue) and `quad_baro_failure` check both, and `quad_hover`,
   `quad_wind_gust`, `quad_motor_failure` check for false GPS alarms.
+- **Slow GPS spoofing detection** (multirotors): a spoofer that drags the
+  solution at 0.5-1 m/s² passes the per-fix gates but tilts the GPS-aided
+  attitude. The rotor-drag model (no GPS in it) measures that tilt error
+  (`VehicleState::drag_tilt_disagree_deg`); above 1.8° for 1 s with the drag
+  model trusted, the GPS is ignored until landed (`gps_spoof_suspected`, GCS
+  text "GPS vs drag tilt mismatch: GPS ignored (spoof?)"). Air-mass jumps
+  (gusts) void the evidence for 3 s. 30/30 randomized slow spoofs caught in
+  3.2-4.2 s; no false alarms in 300 randomized runs of all scenarios. Bridge
+  command `gps_drag`, scenario `quad_gps_drag`, cases in
+  `tests/test_gps_consistency.cpp`, `/diagnostics` shows it (checked live in
+  ROS 2 Jazzy).
+- **Simulator flow control**: the client reports `seen <t>`; at `--speedup 0`
+  the SITL stays within 1 s of it, so busy machines no longer lose telemetry.
