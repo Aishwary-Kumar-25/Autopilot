@@ -398,8 +398,10 @@ Fixed in this commit, each with a regression test in `tests/test_sim_found_bugs.
    acceleration. The rotor-drag model doesn't use the GPS at all: a tilt error
    makes the velocity it integrates drift away from the airspeed it reads off
    the accelerometers. Its view of the tilt error (`drag_tilt_disagree_deg`)
-   is low-passed over 2 s; above 1.8° for 1 s, while the vehicle is above
-   1.5 m, not rotating fast and has had the drag model running for 3 s, the GPS
+   is low-passed over 2 s; above 1.8° (plus 0.15° per m/s of airspeed, the
+   linear model fits fast flight worse) for 1 s, while the vehicle is above
+   1.5 m and has flown for 3 s without fast rotation or more than 12° of tilt
+   (missions pitch 25° to accelerate, which used to trip it), the GPS
    is ignored until the vehicle has landed (a fake position doesn't go away when
    the spoofer stops accelerating). The drag model then holds the tilt and the
    GCS gets "GPS vs drag tilt mismatch: GPS ignored (spoof?)". A gust is a jump

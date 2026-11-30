@@ -224,10 +224,14 @@ void SensorFusion::update_attitude(float dt) {
     // fix, stop trusting the GPS.
     // Near the ground (landing, ground effect, touchdown) the drag model doesn't hold.
     const bool clear_of_ground = _state.altitude_valid && _state.altitude_m > SPOOF_MIN_ALT_M;
-    _drag_trust_s = (mc_in_air && _drag_active && clear_of_ground && gyro.length() < DRAG_TRUST_RATE)
+    const math::Vector3f up = _attitude_filter.get_quaternion().conjugate().rotate_vector(math::Vector3f(0, 0, 1));
+    const bool gentle = up.z > std::cos(SPOOF_MAX_TILT_DEG * PI_F / 180.0f);
+    _drag_trust_s = (mc_in_air && _drag_active && clear_of_ground && gentle && gyro.length() < DRAG_TRUST_RATE)
                         ? _drag_trust_s + dt : 0.0f;
     const bool drag_trusted = _drag_trust_s > DRAG_TRUST_S;
-    if (_gps_aiding && drag_trusted && _state.drag_tilt_disagree_deg > SPOOF_TILT_DEG) {
+    const float airspeed = std::sqrt(_drag_vm_lp.x * _drag_vm_lp.x + _drag_vm_lp.y * _drag_vm_lp.y);
+    const float spoof_limit = SPOOF_TILT_DEG + SPOOF_TILT_PER_MS * airspeed;
+    if (_gps_aiding && drag_trusted && _state.drag_tilt_disagree_deg > spoof_limit) {
         _spoof_time_s += dt;
     } else {
         _spoof_time_s = 0.0f;

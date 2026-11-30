@@ -124,6 +124,11 @@ public:
     static constexpr float GUST_INNOV_JUMP = 0.5f;      // m/s, fast minus slow innovation
     static constexpr float GUST_HOLD_S = 3.0f;
     static constexpr float SPOOF_MIN_ALT_M = 1.5f;      // below this the check is off
+    // The drag model is linear and assumes no body-Z airspeed: hard manoeuvres
+    // (steep tilt) and fast cruise fit it worse. Steeper than SPOOF_MAX_TILT_DEG
+    // restarts the trust timer, and the threshold grows with airspeed.
+    static constexpr float SPOOF_MAX_TILT_DEG = 12.0f;
+    static constexpr float SPOOF_TILT_PER_MS = 0.15f;   // deg per m/s of drag-measured airspeed
     // Once caught, the GPS stays rejected until the vehicle has landed: a spoofer that
     // stops accelerating still leaves a fake position behind.    // beyond this the model is not trusted
     // Right after take-off the airspeed can jump (wind the ground was holding back):
