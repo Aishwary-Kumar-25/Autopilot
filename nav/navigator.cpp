@@ -169,6 +169,7 @@ bool Navigator::start(Task t, const fusion::VehicleState& st, const char** why) 
     if (t == Task::RTL && !_home_valid) return fail("no home position");
     _on_ground = false;
     _hold_forever = false;
+    _land_wait_s = 0.0f;
     _dist = 0.0f;
     if (t == Task::MISSION) {
         if (!_mission || _mission->count() == 0) return fail("no mission loaded");
@@ -228,7 +229,6 @@ void Navigator::begin_rtl(const fusion::VehicleState& st) {
         } else {
             post(SEV_NOTICE, "RTL: at home, landing");
             begin_land(_home_n, _home_e, st);
-            _cmd = CMD_NAV_RETURN_TO_LAUNCH;
         }
         return;
     }
@@ -250,6 +250,7 @@ void Navigator::begin_land(float north, float east, const fusion::VehicleState& 
     const float dn = north - st.position_ned.x, de = east - st.position_ned.y;
     if (std::sqrt(dn * dn + de * de) > _radius) {
         // Fly to the landing point at the current altitude first.
+        _land_wait_s = 0.0f;
         _phase = Phase::GOTO;
         set_position_sp(north, east, st.altitude_m, NAN);
         return;
@@ -259,6 +260,19 @@ void Navigator::begin_land(float north, float east, const fusion::VehicleState& 
         _on_ground = true;
         return;
     }
+    // Settle before descending: arriving at speed, the braking overshoot and the
+    // swing back would otherwise happen during the descent. Bounded, so a gusty
+    // hover that never gets below the limit still lands.
+    if (st.position_valid && _land_wait_s < LAND_SETTLE_MAX_S) {
+        const float vn = st.velocity_ned.x, ve = st.velocity_ned.y;
+        if (vn * vn + ve * ve > LAND_SETTLE_SPEED * LAND_SETTLE_SPEED) {
+            _phase = Phase::GOTO;
+            set_position_sp(north, east, st.altitude_m, NAN);
+            _sp.holding = true;
+            return;
+        }
+    }
+    _land_wait_s = 0.0f;
     _phase = Phase::DESCEND;
     _sp = NavSetpoint{};
     _sp.kind = NavSetpoint::Kind::LAND;
@@ -415,7 +429,8 @@ const NavSetpoint& Navigator::update(const fusion::VehicleState& st, bool landed
             }
             const bool alt_ok = _cfg.ground_vehicle || std::fabs(st.altitude_m - _sp.alt) <= _cfg.alt_accept_m;
             if (_dist > _radius || !alt_ok) break;
-            if (_cmd == CMD_NAV_LAND) {          // reached the landing point: descend
+            if (_cmd == CMD_NAV_LAND) {          // reached the landing point: descend (once settled)
+                _land_wait_s += dt;
                 begin_land(_sp.north, _sp.east, st);
                 break;
             }

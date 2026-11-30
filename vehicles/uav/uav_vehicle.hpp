@@ -128,7 +128,7 @@ public:
     // Position control (POS_HOLD / AUTO / RTL / LAND)
     static constexpr float NAV_MAX_ANGLE_RAD = 25.0f * 0.0174532925f;  // tilt the position loop may ask for
     static constexpr float NAV_ACCEL_SLEW = 3.0f;    // m/s^2: how fast the velocity setpoint may change
-    static constexpr float NAV_BRAKE_ACCEL = 2.5f;   // m/s^2: braking profile into a waypoint
+    static constexpr float NAV_BRAKE_ACCEL = 2.0f;   // m/s^2: braking profile into a waypoint (below NAV_ACCEL_SLEW, so the lagging loop can follow it)
     static constexpr float NAV_VEL_IMAX = 2.5f;      // m/s^2: velocity integrator (wind) limit
     static constexpr float NAV_MAX_DESCENT = 1.5f;   // m/s
     static constexpr float NAV_YAW_P = 1.5f;         // 1/s

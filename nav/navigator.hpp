@@ -155,6 +155,9 @@ private:
     bool _fresh{true};            // next MISSION start resets jump counters and speed
     uint32_t _mission_version{0};
     uint16_t _cmd{0};             // command of the item being flown (CMD_NAV_*)
+    float _land_wait_s{0.0f};     // time spent over the landing point waiting to settle
+    static constexpr float LAND_SETTLE_SPEED = 0.5f;   // m/s: start the descent below this ground speed
+    static constexpr float LAND_SETTLE_MAX_S = 5.0f;   // ...or after this long over the landing point
     float _hold_s{0.0f};          // remaining hold / delay time
     bool _hold_forever{false};
     float _radius{2.0f};
