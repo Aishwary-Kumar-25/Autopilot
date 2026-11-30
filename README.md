@@ -148,14 +148,18 @@ The same binary simulates a rover, a boat and a sub as well:
 `./autopilot_sitl --vehicle rover` (or `boat`, `sub`), or switch while it runs by
 setting the `VEHICLE_TYPE` parameter in QGC (0 quad, 1 rover, 2 sub, 3 boat).
 
+Waypoint missions: plan and upload them in QGC's Plan view, set `FLTMODE` to 4
+(AUTO) and arm. Quads, rovers and boats fly takeoff, waypoints, RTL and land, and
+RC loss or a low battery returns home. See [docs/MISSIONS.md](docs/MISSIONS.md).
+
 ### 5. Test without hardware: scenarios, datasets, ROS 2 and Gazebo
 ```bash
 pip install pyyaml
-cd ros2/autopilot_sim && python3 -m autopilot_sim.run_scenarios            # 15 scripted tests, ~3 s
+cd ros2/autopilot_sim && python3 -m autopilot_sim.run_scenarios            # 18 scripted tests, ~6 s
 python3 -m autopilot_sim.run_scenarios --runs 50 --jobs 4 --out ~/datasets  # randomized flight data
 ```
-Sensor failures, motor failure, GPS loss/spoofing, RC loss, wind, rover, boat and
-ROV scenarios run against the real flight code with PASS/FAIL checks. The ROS 2
+Sensor failures, motor failure, GPS loss/spoofing, RC loss, wind, missions, rover,
+boat and ROV scenarios run against the real flight code with PASS/FAIL checks. The ROS 2
 package (`ros2/autopilot_sim`) publishes everything as ROS topics, shows it in
 RViz, records rosbags and can fly the firmware in Gazebo Harmonic. Windows setup
 (WSL2) is included. See [docs/ROS2_SIMULATOR.md](docs/ROS2_SIMULATOR.md).

@@ -1,0 +1,33 @@
+name: quad_mission
+description: >
+  A waypoint mission flown with no RC at all, in wind: take off to 10 m, fly a
+  20 m square (holding 2 s at the far corner), return to launch, land and disarm.
+  The same items QGroundControl would upload, built with the bridge's mission command.
+vehicle: quad
+duration: 80
+vars:
+  wind_n: [-3, 3]
+  wind_e: [-3, 3]
+setup:
+  - wind {wind_n} {wind_e} 0
+  - mission clear
+  - mission takeoff 10
+  - mission wp 20 0 10
+  - mission wp 20 20 10 2
+  - mission wp 0 20 10
+  - mission rtl
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+checks:
+  - {check: reached_alt, min: 9, by: 15}
+  - {check: mission_state, state: ACTIVE, by: 5}
+  - {check: mission_seq, min: 4, by: 60}
+  - {check: alt_between, from: 12, to: 24, min: 8.5, max: 11.5}   # the square, before RTL climbs to RTL_ALT 15
+  - {check: mode, name: AUTO, from: 4, to: 60}
+  - {check: near, n: 0, e: 0, m: 1.5, at: 79}
+  - {check: touchdown_speed_below, mps: 1.0}
+  - {check: disarmed_by, by: 80}
+  - {check: max_tilt_below, deg: 27}
+  - {check: failsafe, action: NONE}

@@ -133,6 +133,32 @@ class SitlClient:
     def at(self, t, command):
         self.send("at %.4f %s" % (t, command))
 
+    def recv_raw(self, timeout=0.0):
+        """Every datagram received within `timeout` seconds, unparsed. Much faster than
+        messages(): a SITL at --speedup 0 sends faster than Python parses JSON, and the
+        socket buffer would overflow (telemetry gaps) if every packet were parsed on arrival."""
+        out = []
+        end = time.time() + timeout
+        self.sock.settimeout(max(0.0, timeout))
+        while True:
+            try:
+                data, _ = self.sock.recvfrom(65536)
+            except (BlockingIOError, socket.timeout):
+                return out
+            out.append(data)
+            if time.time() < end:
+                continue
+            self.sock.settimeout(0.0)
+
+    @staticmethod
+    def parse(datagrams):
+        """Parse datagrams from recv_raw() into messages (bad JSON is skipped)."""
+        for data in datagrams:
+            try:
+                yield json.loads(data)
+            except ValueError:
+                continue
+
     def messages(self, timeout=0.0):
         """Yield every message received within `timeout` seconds (non-blocking when 0)."""
         end = time.time() + timeout

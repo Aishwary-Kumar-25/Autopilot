@@ -105,7 +105,7 @@ PASS  quad_gps_loss                        2001 samples
 PASS  quad_gps_spoof                       1751 samples
 PASS  quad_hover                           2001 samples
 ...
-15/15 passed in 3.5 s
+18/18 passed in 6.5 s
 ```
 
 | Scenario | Vehicle | What happens | What must hold |
@@ -125,6 +125,9 @@ PASS  quad_hover                           2001 samples
 | `boat_current` | boat | Crosses a water current | heading estimate stays right |
 | `sub_depth_hold` | ROV | Dive to about 2 m and hold it (no GPS underwater) | depth window, attitude estimate |
 | `vehicle_switch` | quad, then rover | One firmware switched from quad to rover at runtime | both fly or drive |
+| `quad_mission` | quad | Mission with no RC, in wind: takeoff 10 m, 20 m square, RTL | flies every item, holds 10 m, lands within 1.5 m of home, disarms |
+| `quad_rc_loss_rtl` | quad | Flown 25 m out, then RC lost in POS_HOLD | failsafe RTL: climbs to RTL_ALT, lands within 2 m of home |
+| `rover_mission` | rover | 15 m square mission at 2 m/s, then RTL | mission COMPLETE, stopped within 3 m of home |
 
 ### Writing a scenario
 
@@ -158,7 +161,10 @@ Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejecte
 `yaw_error_below`, `alt_error_below`, `max_tilt_below`, `failsafe`
 (`action: NONE|LAND|TERMINATE`, optional `reason`), `armed`, `disarmed_by`,
 `motor_failed`, `active_sensor`, `moved`, `speed_between`, `heading_change`
-(optional `direction: right|left`), `touchdown_speed_below`. Each one is a short
+(optional `direction: right|left`), `touchdown_speed_below`, and for missions
+`near` (`n`, `e`, `m`, window or `at`: horizontal distance from a point),
+`mission_state` (`state: ACTIVE|PAUSED|COMPLETE`, `by`), `mission_seq` (`min`,
+`by`) and `mode` (`name`, window). Each one is a short
 function in `autopilot_sim/scenario.py`, so adding a check is easy.
 
 **Stick meaning** (`sticks roll pitch yaw throttle [forward lateral]`, the same
@@ -191,6 +197,8 @@ Each run writes:
     `truth.rpy.*` (deg), `truth.omega.*` (rad/s, FRD), `truth.accel.*`
   - Firmware estimate: `est.rpy.*`, `est.q.*`, `est.alt`, `est.vz_up`,
     `est.pos.*`, `est.vel.*`, `est.gyro_bias.*`, validity flags
+  - Mission: `mission.count`, `mission.seq`, `mission.state`, `mission.task`
+    (NONE/MISSION/RTL/LAND), `mission.home_ne.*`, `mission.dist` (m to target)
   - Raw sensors: `imu.SIM_IMU0.accel.*` / `.gyro.*` (both IMUs),
     `baro.alt`, `baro.pressure`, `mag.*` (gauss), `gps.lat/lon/alt/vel.*/fix/sats`
   - Outputs: `pwm.0..n` (µs), `sticks.*`, `battery.v/a/pct`, `env.wind.*`
@@ -269,7 +277,8 @@ simulated time t.
 | Command | Effect |
 |---|---|
 | `start` | start simulated time (the SITL waits for this, so a script can queue its `at` commands first) |
-| `arm`, `disarm`, `mode <0-2 or name>` | as from a ground station |
+| `arm`, `disarm`, `mode <number or name>` | as from a ground station (`mode auto`, `mode rtl`, `mode pos_hold`, ...) |
+| `mission clear\|takeoff ALT\|wp N E ALT [HOLD_S]\|speed MPS\|rtl\|land [N E]\|start` | build a mission in metres north/east of the simulated home (each command appends one item, validated like a GCS upload); `start` = mode AUTO |
 | `vehicle quad\|rover\|boat\|sub`, `frame <n>` | switch vehicle type or frame (while disarmed) |
 | `sticks r p y t [f l]`, `rc off\|on\|release` | pilot input; `rc off` simulates losing the radio |
 | `fault imu0\|imu1\|imu\|baro\|mag\|gps none\|dropout\|stuck\|nan\|gyro_offset` | sensor faults |
@@ -423,8 +432,8 @@ full-stick bangs with 10, 5 and 1 Hz receivers and lands while drifting without
 one.
 
 Still open:
-- There is no auto-disarm after a normal landing. Only the failsafe disarms by
-  itself.
+- Auto-disarm after landing happens in AUTO, RTL and LAND (and in the failsafe).
+  A landing flown by hand in STABILIZE or ALT_HOLD still needs a disarm.
 
 ## 7. Limitations
 

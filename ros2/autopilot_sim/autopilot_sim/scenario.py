@@ -316,6 +316,56 @@ def _c_est(tel, c):
                      else "est.%s = %g at t=%.2f (allowed %s)" % (key, bad[0][1], bad[0][0], rng))
 
 
+def _c_near(tel, c):
+    """Horizontal distance (truth) from point n,e stays within m over the window,
+    or with at: the sample nearest that time."""
+    n, e = float(c.get("n", 0.0)), float(c.get("e", 0.0))
+    if "at" in c:
+        at = float(c["at"])
+        w = [min(tel, key=lambda x: abs(x["t"] - at))] if tel else []
+    else:
+        w = _window(tel, c)
+    if not w:
+        return False, "no data in window"
+    d = [(m["t"], math.hypot(m["truth"]["pos"][0] - n, m["truth"]["pos"][1] - e)) for m in w]
+    t, worst = max(d, key=lambda x: x[1])
+    return worst <= float(c["m"]), "farthest %.2f m from (%g, %g) at t=%.2f (limit %g)" % (worst, n, e, t, c["m"])
+
+
+def _mission(m):
+    return m.get("mission", {})
+
+
+def _c_mission_state(tel, c):
+    """The mission reports state (NOT_STARTED, ACTIVE, PAUSED, COMPLETE) at some point by t."""
+    want = str(c["state"]).upper()
+    by = float(c.get("by", 1e9))
+    for m in tel:
+        if m["t"] > by:
+            break
+        if m["t"] >= float(c.get("from", 0.0)) and _mission(m).get("state") == want:
+            return True, "mission %s at t=%.2f" % (want, m["t"])
+    last = _mission(tel[-1]).get("state", "?") if tel else "?"
+    return False, "mission never %s by t=%g (last %s)" % (want, by, last)
+
+
+def _c_mission_seq(tel, c):
+    """The mission's current item reached at least min by t (item order is 0-based)."""
+    by = float(c.get("by", 1e9))
+    best = max((int(_mission(m).get("seq", 0)) for m in tel if m["t"] <= by), default=-1)
+    return best >= int(c["min"]), "highest current item %d by t=%g (need >= %s)" % (best, by, c["min"])
+
+
+def _c_mode(tel, c):
+    """The flight mode (name, e.g. RTL) is active at some point in the window."""
+    want = str(c["name"]).upper()
+    w = _window(tel, c, default_to=c.get("by"))
+    hits = [m for m in w if str(m.get("mode_name", "")).upper() == want]
+    seen = sorted({str(m.get("mode_name", "")) for m in w})
+    return bool(hits), ("mode %s from t=%.2f" % (want, hits[0]["t"]) if hits
+                        else "never in mode %s (seen: %s)" % (want, ",".join(seen)))
+
+
 CHECKS = {
     "reached_alt": _c_reached_alt,               # min, by
     "alt_between": _c_alt_between,               # from, to, min, max   (true altitude, m)
@@ -334,6 +384,10 @@ CHECKS = {
     "heading_change": _c_heading_change,         # min_deg, max_deg, [direction right|left], from, to
     "touchdown_speed_below": _c_touchdown_speed_below,  # mps
     "est": _c_est,                               # key (est.<key>), min, max, from, to/by, [any]
+    "near": _c_near,                             # n, e, m, from, to | at  (horizontal, truth, m)
+    "mission_state": _c_mission_state,           # state NOT_STARTED|ACTIVE|PAUSED|COMPLETE, [from], by
+    "mission_seq": _c_mission_seq,               # min (0-based item), by
+    "mode": _c_mode,                             # name (e.g. RTL, LAND), from, to/by
 }
 
 
@@ -407,16 +461,14 @@ def run(scn, port=9100, sitl=None, speedup=0.0, seed=42, out_dir=None, run_id=No
         import time
         wall_limit = wall_timeout or (scn["duration"] / speedup * 2 + 30 if speedup > 0 else scn["duration"] + 60)
         start = time.time()
+        raw = []
         while client.running() and time.time() - start < wall_limit:
-            for m in client.messages(timeout=0.2):
-                if m["type"] == "telem":
-                    tel.append(m)
-                elif m["type"] == "ack":
-                    acks.append(m)
-        for m in client.messages(timeout=0.2):   # whatever was still queued
-            if m["type"] == "telem":
+            raw += client.recv_raw(timeout=0.2)   # parse later: keep up with a fast SITL
+        raw += client.recv_raw(timeout=0.2)       # whatever was still queued
+        for m in client.parse(raw):
+            if m.get("type") == "telem":
                 tel.append(m)
-            elif m["type"] == "ack":
+            elif m.get("type") == "ack":
                 acks.append(m)
     finally:
         client.stop()

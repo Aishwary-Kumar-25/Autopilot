@@ -19,6 +19,7 @@
  *
  * Frames: NED position/velocity, FRD body axes, angles in degrees in "rpy".
  */
+#include "nav/mission.hpp"
 #include "sim/sim_battery.hpp"
 #include "sim/sim_world.hpp"
 #include "sim/udp_socket.hpp"
@@ -110,6 +111,7 @@ private:
     uint32_t _sent{0};
     struct Scheduled { double t; std::string cmd; uint64_t seq; };
     std::vector<Scheduled> _queue;
+    std::vector<nav::MissionItem> _mission_items;   // the "mission" command builds this
     uint64_t _seq{0};
     bool _started{false};
     bool _flow{false};

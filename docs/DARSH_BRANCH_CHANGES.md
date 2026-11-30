@@ -510,3 +510,37 @@ There is no flight hardware yet, so testing moved into simulation. Full guide:
 - **Simulator flow control**: the client reports `seen <t>`; at `--speedup 0`
   the SITL stays within 1 s of it, so busy machines no longer lose telemetry.
 - **Teammate quickstart and demo**: `docs/TEAM_QUICKSTART.md`, `tools/sim_demo.sh`.
+
+# Missions: waypoints, AUTO, RTL, LAND and failsafe RTL
+
+Full guide: [MISSIONS.md](MISSIONS.md). The change is self-contained: the only
+estimator change is a read-only getter (`AHRSInterface::get_origin()`).
+
+- **Mission protocol** (`comms/gcs_mission.cpp`): upload, download, clear and set
+  current with MISSION_ITEM_INT and the legacy float MISSION_ITEM, 128 items,
+  retries and timeouts, every item validated before the old mission is replaced.
+  QGC's Plan view uploads and downloads plans. Fence and rally answer 0 items.
+- **Navigator** (`nav/`): one vehicle-agnostic sequencer for TAKEOFF, WAYPOINT
+  (hold, acceptance radius, yaw), LOITER_UNLIM / LOITER_TIME, DELAY, DO_JUMP,
+  DO_CHANGE_SPEED, RTL and LAND. Home is frozen at arming. Missions pause when
+  you leave AUTO and resume on return.
+- **Multicopter modes POS_HOLD, AUTO, RTL, LAND** (FLTMODE 3-6): a cascaded
+  position → velocity → tilt controller with a braking curve, on top of the
+  existing altitude loop. Lands and disarms by itself.
+- **Rover / boat modes HOLD, AUTO, RTL** (FLTMODE 3-5): pursuit steering, slows
+  in turns, brakes actively at the end.
+- **Failsafe RTL** (`FS_RTL`, default on): RC loss and low battery fly home when
+  the position is good, instead of landing where the vehicle is. Sensor and
+  motor failures still land in place. Position loss in AUTO/RTL/LAND brakes on
+  the rotor-drag airspeed and lands. AUTO, RTL and LAND need no RC.
+- **QGC**: MISSION_CURRENT, MISSION_ITEM_REACHED, HOME_POSITION,
+  NAV_CONTROLLER_OUTPUT, AVAILABLE_MODES / CURRENT_MODE (mode names in QGC
+  4.4+). QGC has no AUTO button for generic autopilots: set FLTMODE = 4 and arm,
+  or send MISSION_START.
+- **Tests**: `tests/test_missions.cpp` (115 checks: validation, sequencing,
+  protocol, missions in wind, POS_HOLD, failsafe RTL on/off, RC then GPS loss,
+  rover square), `tools/sitl_mission_check.py` (pymavlink against the SITL), and
+  ROS 2 scenarios `quad_mission`, `quad_rc_loss_rtl`, `rover_mission` with a new
+  bridge `mission` command. The scenario runner now uses one process per SITL:
+  with threads, a reader starved by the GIL dropped telemetry on long runs.
+- Not done: saving the mission to flash, geofence, rally points, GUIDED mode.

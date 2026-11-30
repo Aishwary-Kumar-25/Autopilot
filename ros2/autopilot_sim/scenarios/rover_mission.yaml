@@ -1,0 +1,23 @@
+name: rover_mission
+description: >
+  A rover drives a 15 m square mission in AUTO with no RC, then returns to launch
+  and stops there. Ground vehicles skip takeoff and treat RTL as drive home + stop.
+vehicle: rover
+duration: 60
+setup:
+  - mission clear
+  - mission speed 2
+  - mission wp 15 0 0
+  - mission wp 15 15 0
+  - mission wp 0 15 0
+  - mission rtl
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+checks:
+  - {check: mission_seq, min: 4, by: 50}
+  - {check: mission_state, state: COMPLETE, by: 58}
+  - {check: near, n: 0, e: 0, m: 3.0, at: 59}
+  - {check: speed_between, from: 57, to: 60, max: 0.2}
+  - {check: failsafe, action: NONE}

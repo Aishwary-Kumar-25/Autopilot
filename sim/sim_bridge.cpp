@@ -2,9 +2,12 @@
 
 #include "comms/vehicle_params.hpp"
 #include "control/failsafe.hpp"
+#include "nav/geo.hpp"
+#include "nav/mission.hpp"
 #include "vehicles/uav/uav_vehicle.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -242,12 +245,85 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
     if (cmd == "mode") {
         std::string m;
         in >> m;
-        uint32_t mode = 99;
-        if (m == "0" || m == "manual") mode = 0;
-        else if (m == "1" || m == "stabilize" || m == "heading_hold") mode = 1;
-        else if (m == "2" || m == "alt_hold" || m == "depth_hold" || m == "speed_hold") mode = 2;
-        if (mode == 99 || !comms::set_vehicle_mode(_vm, mode)) { msg = "unknown mode " + m; return false; }
-        msg = comms::vehicle_mode_name(_vm.get_active_type(), mode);
+        int mode = -1;
+        if (!m.empty() && std::isdigit(static_cast<unsigned char>(m[0]))) mode = std::atoi(m.c_str());
+        else mode = comms::vehicle_mode_from_name(_vm.get_active_type(), m);
+        if (mode < 0) { msg = "unknown mode " + m; return false; }
+        const char* why = nullptr;
+        if (!comms::set_vehicle_mode(_vm, static_cast<uint32_t>(mode), &why)) {
+            msg = std::string("mode ") + m + " refused: " + (why ? why : "not available");
+            return false;
+        }
+        msg = comms::vehicle_mode_name(_vm.get_active_type(), static_cast<uint32_t>(mode));
+        return true;
+    }
+    if (cmd == "mission") {
+        // Build a mission in local metres (north east relative to the simulated GPS
+        // home), the same items a GCS would upload:
+        //   mission clear | takeoff ALT | wp N E ALT [HOLD_S] | speed MPS | rtl | land [N E] | start
+        std::string sub;
+        in >> sub;
+        nav::Mission& ms = _vm.get_mission();
+        if (sub == "clear") {
+            _mission_items.clear();
+            ms.clear();
+            msg = "mission cleared";
+            return true;
+        }
+        if (sub == "start") {
+            const char* why = nullptr;
+            if (!comms::set_vehicle_mode(_vm, comms::MODE_AUTO, &why)) {
+                msg = std::string("AUTO refused: ") + (why ? why : "not available");
+                return false;
+            }
+            msg = "AUTO";
+            return true;
+        }
+        nav::GeoOrigin o;
+        o.valid = true;
+        o.lat_deg = SimGPS::HOME_LAT;
+        o.lon_deg = SimGPS::HOME_LON;
+        nav::MissionItem it;
+        it.frame = nav::FRAME_GLOBAL_RELATIVE_ALT_INT;
+        auto put_ne = [&](float n, float e) {
+            double lat, lon;
+            o.to_latlon(n, e, lat, lon);
+            it.x = nav::to_e7(lat);
+            it.y = nav::to_e7(lon);
+        };
+        if (sub == "takeoff") {
+            it.command = nav::CMD_NAV_TAKEOFF;
+            if (!(in >> it.z)) { msg = "usage: mission takeoff ALT"; return false; }
+        } else if (sub == "wp") {
+            float n, e;
+            it.command = nav::CMD_NAV_WAYPOINT;
+            if (!(in >> n >> e >> it.z)) { msg = "usage: mission wp N E ALT [HOLD_S]"; return false; }
+            if (!(in >> it.param1)) it.param1 = 0.0f;
+            put_ne(n, e);
+        } else if (sub == "speed") {
+            it.command = nav::CMD_DO_CHANGE_SPEED;
+            it.param1 = 1.0f;
+            if (!(in >> it.param2)) { msg = "usage: mission speed MPS"; return false; }
+            it.param3 = -1.0f;
+        } else if (sub == "rtl") {
+            it.command = nav::CMD_NAV_RETURN_TO_LAUNCH;
+        } else if (sub == "land") {
+            float n, e;
+            it.command = nav::CMD_NAV_LAND;
+            if (in >> n >> e) put_ne(n, e);
+        } else {
+            msg = "usage: mission clear|takeoff|wp|speed|rtl|land|start";
+            return false;
+        }
+        const auto r = nav::Mission::validate(it, static_cast<uint16_t>(_mission_items.size() + 1));
+        if (r != nav::MISSION_ACCEPTED) { msg = "mission item rejected: " + std::to_string(r); return false; }
+        _mission_items.push_back(it);
+        if (!ms.replace(_mission_items.data(), static_cast<uint16_t>(_mission_items.size()))) {
+            _mission_items.pop_back();
+            msg = "mission full";
+            return false;
+        }
+        msg = std::to_string(_mission_items.size()) + " items";
         return true;
     }
     if (cmd == "vehicle") {
@@ -549,6 +625,24 @@ void SimBridge::send_telemetry() {
     j.key("wind"); j.v3(_env.wind);
     j.key("current"); j.v3(_env.current);
     j.end_obj();
+    {
+        const auto& ms = _vm.get_mission();
+        auto& nv = _vm.get_navigator();
+        static const char* states[] = {"UNKNOWN", "NO_MISSION", "NOT_STARTED", "ACTIVE", "PAUSED", "COMPLETE"};
+        static const char* tasks[] = {"NONE", "MISSION", "RTL", "LAND"};
+        j.key("mission");
+        j.begin_obj();
+        j.key("count"); j.num(ms.count());
+        j.key("seq"); j.num(nv.current_seq());
+        j.key("state"); j.str(states[std::min<int>(5, static_cast<int>(nv.mission_state()))]);
+        j.key("task"); j.str(tasks[std::min<int>(3, static_cast<int>(nv.task()))]);
+        j.key("home_valid"); j.boolean(nv.home_valid());
+        j.key("home_ne");
+        const double h[2] = {nv.home_north(), nv.home_east()};
+        j.arr(h, 2);
+        j.key("dist"); j.num(nv.distance_to_target());
+        j.end_obj();
+    }
     j.key("faults"); j.str(active_faults());
     j.end_obj();
     _sock.send(j.s);

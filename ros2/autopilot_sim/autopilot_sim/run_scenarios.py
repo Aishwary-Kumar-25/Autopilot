@@ -10,6 +10,7 @@ With ROS 2 installed the same thing is `ros2 run autopilot_sim run_scenarios ...
 """
 import argparse
 import concurrent.futures
+import functools
 import glob
 import json
 import os
@@ -47,6 +48,25 @@ def expand(paths):
         else:
             out.append(p)
     return out
+
+
+_PORT = None
+
+
+def _init_worker(port_q):
+    global _PORT
+    _PORT = port_q.get()
+
+
+def _work(job, sitl, speedup, out_dir):
+    scn, seed, tag = job
+    try:
+        res = S.run(scn, port=_PORT, sitl=sitl, speedup=speedup, seed=seed, out_dir=out_dir, run_id=tag)
+    except Exception as e:  # noqa: BLE001 - report and carry on with the other runs
+        return {"scenario": scn["name"], "run_id": tag, "passed": False, "samples": 0, "known_issue": None,
+                "checks": [{"check": "run", "ok": False, "detail": "error: %s" % e}]}
+    res.pop("telemetry", None)   # large; the CSV on disk has it
+    return res
 
 
 def main(argv=None):
@@ -96,29 +116,21 @@ def main(argv=None):
 
     print("running %d scenario run(s) on %d parallel SITL(s)%s" % (len(jobs), args.jobs,
           ", writing to " + args.out if args.out else ""))
-    ports = list(range(args.port, args.port + args.jobs))
-    free = list(ports)
-    import threading
-    lock = threading.Lock()
-
-    def work(job):
-        scn, seed, tag = job
-        with lock:
-            port = free.pop()
-        try:
-            return S.run(scn, port=port, sitl=args.sitl, speedup=args.speedup, seed=seed, out_dir=args.out,
-                         run_id=tag)
-        except Exception as e:  # noqa: BLE001 - report and carry on with the other runs
-            return {"scenario": scn["name"], "run_id": tag, "passed": False, "samples": 0, "known_issue": None,
-                    "checks": [{"check": "run", "ok": False, "detail": "error: %s" % e}]}
-        finally:
-            with lock:
-                free.append(port)
+    # One process per SITL, not threads: a reader thread starved by the GIL (another
+    # run parsing JSON) lets the socket buffer overflow at --speedup 0, and the run
+    # loses telemetry. Each worker process claims one bridge port for its lifetime.
+    import multiprocessing
+    ctx = multiprocessing.get_context("spawn")
+    port_q = ctx.Queue()
+    for p in range(args.port, args.port + args.jobs):
+        port_q.put(p)
+    work = functools.partial(_work, sitl=args.sitl, speedup=args.speedup, out_dir=args.out)
 
     t0 = time.time()
     failed = xfailed = 0
     summary = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+    with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs, mp_context=ctx,
+                                                initializer=_init_worker, initargs=(port_q,)) as ex:
         for res in ex.map(work, jobs):
             res.pop("telemetry", None)
             summary.append(res)
