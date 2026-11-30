@@ -13,7 +13,11 @@ namespace vehicles {
 enum class UAVFlightMode {
     MANUAL,
     STABILIZE,
-    ALT_HOLD
+    ALT_HOLD,
+    POS_HOLD,   // GPS position hold: sticks fly velocity, centred sticks hold position + altitude
+    AUTO,       // fly the uploaded mission (nav::Navigator)
+    RTL,        // return to home and land
+    LAND        // land where it is
 };
 
 /** The UAV's PID loops, for tuning from a parameter system / ground station. */
@@ -31,9 +35,25 @@ public:
      * Change flight mode. Entering ALT_HOLD captures the current altitude as the
      * target (and, when hovering in STABILIZE, seeds the hover throttle), so a
      * mid-air mode switch holds where the vehicle is instead of flying to a stale target.
+     * POS_HOLD also captures the position. AUTO / RTL / LAND hand the vehicle to the
+     * navigator (while armed the task starts at once; arming in AUTO starts the mission).
+     * Returns false (with a reason) when the mode can't be used now, e.g. POS_HOLD
+     * or AUTO without a GPS position, AUTO without a mission; the mode is unchanged then.
      */
-    void set_mode(UAVFlightMode mode);
+    bool set_mode(UAVFlightMode mode, const char** why = nullptr);
     UAVFlightMode get_mode() const { return _mode; }
+    bool rc_optional() const override {
+        return _mode == UAVFlightMode::AUTO || _mode == UAVFlightMode::RTL || _mode == UAVFlightMode::LAND;
+    }
+    /** RC loss / low battery with a good GPS position: return home (true, default) or land in place. */
+    void set_failsafe_rtl(bool on) { _failsafe_rtl = on; }
+    bool failsafe_rtl() const { return _failsafe_rtl; }
+    /** Navigation position / velocity loop gains (WPNAV_* parameters). */
+    struct PosGains { float pos_p{1.0f}; float vel_p{2.0f}; float vel_i{0.5f}; };
+    PosGains& pos_gains() { return _pos_gains; }
+    /** Horizontal target the position controller is flying to (POS_HOLD / AUTO), NED m. */
+    float pos_target_north() const { return _pos_n; }
+    float pos_target_east() const { return _pos_e; }
 
     void set_target_altitude(float target_alt_m) { _target_altitude_m = target_alt_m; }
 
@@ -105,6 +125,15 @@ public:
     static constexpr float LAND_SPEED = 0.6f;        // m/s failsafe descent
     static constexpr float STICK_DEADBAND = 0.1f;    // around mid stick in ALT_HOLD
     static constexpr float THROTTLE_GROUND = 0.05f;  // below this the pilot wants motors idle
+    // Position control (POS_HOLD / AUTO / RTL / LAND)
+    static constexpr float NAV_MAX_ANGLE_RAD = 25.0f * 0.0174532925f;  // tilt the position loop may ask for
+    static constexpr float NAV_ACCEL_SLEW = 3.0f;    // m/s^2: how fast the velocity setpoint may change
+    static constexpr float NAV_BRAKE_ACCEL = 2.5f;   // m/s^2: braking profile into a waypoint
+    static constexpr float NAV_VEL_IMAX = 2.5f;      // m/s^2: velocity integrator (wind) limit
+    static constexpr float NAV_MAX_DESCENT = 1.5f;   // m/s
+    static constexpr float NAV_YAW_P = 1.5f;         // 1/s
+    static constexpr float NAV_MAX_YAW_RATE = 1.0f;  // rad/s
+    static constexpr float POSHOLD_SPEED = 5.0f;     // m/s at full stick in POS_HOLD
 
 protected:
     void update_controller(float dt) override;
@@ -152,8 +181,48 @@ private:
     bool _landed{true};
     float _landed_timer_s{0.0f};
 
+    // Position controller state
+    PosGains _pos_gains;
+    float _pos_n{0.0f}, _pos_e{0.0f};          // horizontal position target (NED m)
+    float _vel_sp_n{0.0f}, _vel_sp_e{0.0f};    // slewed velocity setpoint
+    float _vel_int_n{0.0f}, _vel_int_e{0.0f};  // velocity integrator (m/s^2)
+    float _target_yaw{0.0f};
+    bool _pos_hold_engaged{false};             // POS_HOLD: sticks centred and braked: holding _pos_*
+    bool _pos_lost_warned{false};
+    bool _failsafe_rtl{true};
+    bool _fs_nav_active{false};                // a failsafe is flying the navigator's RTL
+    bool _auto_disarm{false};                  // a navigator landing finished: disarm after this step
+
     void setup_pids();
     void reset_pids();
+    void reset_position_control();
+    /** Capture position / altitude / heading targets for the current mode (mode entry, failsafe end). */
+    void capture_targets();
+    bool nav_mode() const { return rc_optional(); }
+    /** Start the navigator task that belongs to the current AUTO / RTL / LAND mode. */
+    bool start_nav_task(const char** why);
+    /** ALT_HOLD altitude logic with the given attitude targets (also POS_HOLD's vertical axis). */
+    void run_alt_hold(float target_roll, float target_pitch, float target_yaw_rate, float dt);
+    /** Position + velocity loops toward (north, east) -> roll / pitch targets. */
+    void run_position(float north, float east, float speed, float dt, float& roll, float& pitch);
+    /** Velocity loop (NED setpoint already slewed) -> roll / pitch targets. */
+    void run_velocity(float dt, float& roll, float& pitch) {
+        run_velocity(get_state().velocity_ned, true, dt, roll, pitch);
+    }
+    /** Same with a given velocity measurement (e.g. the drag model's airspeed when GPS is gone). */
+    void run_velocity(const math::Vector3f& vel, bool integrate, float dt, float& roll, float& pitch);
+    void slew_velocity(float vn, float ve, float dt);
+    float yaw_rate_to(float yaw, float dt) const;
+    void update_pos_hold(float dt);
+    void update_nav(float dt);
+    /** Follow one navigator setpoint (shared by AUTO / RTL / LAND and the failsafe RTL). */
+    void fly_setpoint(const nav::NavSetpoint& sp, float dt);
+    /**
+     * Descent without a position estimate; true once landed. Level, or with
+     * `brake`, braking to zero airspeed on the rotor-drag velocity while the
+     * estimator has it (so a GPS loss at 5 m/s doesn't coast 30 m on).
+     */
+    bool land_in_place(float dt, bool brake = false);
     /** Attitude cascade -> roll/pitch/yaw demands. */
     void run_attitude(float target_roll, float target_pitch, float target_yaw_rate, float dt, bool integrate);
     /** Climb-rate loop -> collective throttle (hover-relative, tilt compensated). */

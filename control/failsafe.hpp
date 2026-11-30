@@ -7,7 +7,8 @@
  *
  * Triggers (most severe action wins, and an action never relaxes while armed
  * except RC recovery from RC_LOSS):
- *   - RC link loss        : no set_user_inputs() for RC_TIMEOUT_MS
+ *   - RC link loss        : no set_user_inputs() for RC_TIMEOUT_MS (ignored while the
+ *                           vehicle flies itself: AUTO / RTL / LAND keep going)
  *   - Low battery          : voltage below the threshold for BATT_DEBOUNCE_MS (latched)
  *   - Attitude estimate    : attitude_valid false
  *   - No usable IMU        : nothing left to fly on -> TERMINATE (motors off)
@@ -42,6 +43,7 @@ struct FailsafeInputs {
     bool attitude_valid{false};
     bool imu_usable{false};
     bool actuator_failure{false};  // vehicle asks for an emergency landing
+    bool rc_optional{false};       // flying a mission / RTL / landing by itself: RC loss is not a failsafe
 };
 
 class Failsafe {

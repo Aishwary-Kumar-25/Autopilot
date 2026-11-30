@@ -68,25 +68,101 @@ void UAVVehicle::reset_pids() {
     _velocity_z_pid.reset();
 }
 
-void UAVVehicle::set_mode(UAVFlightMode mode) {
-    if (mode == _mode) return;
+bool UAVVehicle::set_mode(UAVFlightMode mode, const char** why) {
+    auto fail = [why](const char* w) { if (why) *why = w; return false; };
+    if (mode == _mode) return true;
     const auto& st = get_state();
-    if (mode == UAVFlightMode::ALT_HOLD) {
-        _target_altitude_m = st.altitude_valid ? st.altitude_m : _target_altitude_m;
-        _altitude_pid.reset();
-        _velocity_z_pid.reset();
-        // Flying steadily on manual collective: that collective is the best hover guess.
-        if (is_armed() && !_landed && std::fabs(st.vertical_velocity_m_s) < 0.5f && _last_throttle > 0.0f) {
-            const auto& e = st.euler_rad;
-            set_hover_throttle(_last_throttle * std::max(std::cos(e.x) * std::cos(e.y), 0.7f));
+    const bool flying = is_armed() && !_landed;
+    const bool to_nav = mode == UAVFlightMode::AUTO || mode == UAVFlightMode::RTL || mode == UAVFlightMode::LAND;
+    if (to_nav && !_nav && mode != UAVFlightMode::LAND) return fail("no navigator");
+    if (mode == UAVFlightMode::POS_HOLD && !st.position_valid) return fail("POS_HOLD needs a GPS position");
+    if (mode == UAVFlightMode::AUTO && (!_nav->mission() || _nav->mission()->count() == 0)) return fail("no mission loaded");
+    if (is_armed() && mode == UAVFlightMode::AUTO) {
+        const char* w = nullptr;
+        if (!_nav->ready_for_mission(st, _landed, &w)) return fail(w);
+    }
+    if (is_armed() && mode == UAVFlightMode::RTL && (!st.position_valid || !_nav->home_valid()))
+        return fail("RTL needs a GPS position and home");
+
+    // Entering ALT_HOLD / POS_HOLD while flying steadily on manual collective: that
+    // collective is the best hover guess.
+    if ((mode == UAVFlightMode::ALT_HOLD || mode == UAVFlightMode::POS_HOLD) && flying &&
+        std::fabs(st.vertical_velocity_m_s) < 0.5f && _last_throttle > 0.0f &&
+        (_mode == UAVFlightMode::STABILIZE || _mode == UAVFlightMode::MANUAL)) {
+        const auto& e = st.euler_rad;
+        set_hover_throttle(_last_throttle * std::max(std::cos(e.x) * std::cos(e.y), 0.7f));
+    }
+    const UAVFlightMode old = _mode;
+    _mode = mode;
+    if (_nav && !to_nav && (old == UAVFlightMode::AUTO || old == UAVFlightMode::RTL || old == UAVFlightMode::LAND)) {
+        _nav->stop();
+    }
+    capture_targets();
+    if (to_nav && is_armed()) {
+        const char* w = nullptr;
+        if (!start_nav_task(&w) && mode != UAVFlightMode::LAND) {
+            _mode = old;   // couldn't start: stay in the old mode
+            capture_targets();
+            return fail(w);
         }
     }
-    _mode = mode;
+    return true;
+}
+
+void UAVVehicle::capture_targets() {
+    const auto& st = get_state();
+    _target_altitude_m = st.altitude_valid ? st.altitude_m : _target_altitude_m;
+    _altitude_pid.reset();
+    _velocity_z_pid.reset();
+    _pos_n = st.position_ned.x;
+    _pos_e = st.position_ned.y;
+    _target_yaw = st.euler_rad.z;
+    reset_position_control();
+    // Start the velocity setpoint at the current velocity: no jerk on entry.
+    if (st.position_valid) {
+        _vel_sp_n = st.velocity_ned.x;
+        _vel_sp_e = st.velocity_ned.y;
+    }
+    _pos_hold_engaged = false;
+    _pos_lost_warned = false;
+}
+
+void UAVVehicle::reset_position_control() {
+    _vel_sp_n = _vel_sp_e = 0.0f;
+    _vel_int_n = _vel_int_e = 0.0f;
+}
+
+bool UAVVehicle::start_nav_task(const char** why) {
+    if (!_nav) { if (why) *why = "no navigator"; return false; }
+    const auto& st = get_state();
+    switch (_mode) {
+        case UAVFlightMode::AUTO: return _nav->start(nav::Navigator::Task::MISSION, st, why);
+        case UAVFlightMode::RTL: return _nav->start(nav::Navigator::Task::RTL, st, why);
+        case UAVFlightMode::LAND: return _nav->start(nav::Navigator::Task::LAND, st, why);
+        default: return false;
+    }
 }
 
 bool UAVVehicle::check_arming_inputs(std::string& failure_reason) const {
     const float thr = _user_input.throttle;
-    if (_mode == UAVFlightMode::ALT_HOLD) {
+    if (_mode == UAVFlightMode::AUTO) {
+        // The sticks don't fly an AUTO takeoff; the mission must be flyable from here.
+        const char* why = "no navigator";
+        if (!_nav || !_nav->ready_for_mission(get_state(), true, &why)) {
+            failure_reason = std::string("PreArm: AUTO: ") + why;
+            return false;
+        }
+        return true;
+    }
+    if (_mode == UAVFlightMode::RTL || _mode == UAVFlightMode::LAND) {
+        failure_reason = "PreArm: can't take off in RTL / LAND";
+        return false;
+    }
+    if (_mode == UAVFlightMode::POS_HOLD && !get_state().position_valid) {
+        failure_reason = "PreArm: POS_HOLD needs a GPS position";
+        return false;
+    }
+    if (_mode == UAVFlightMode::ALT_HOLD || _mode == UAVFlightMode::POS_HOLD) {
         // Mid stick holds; only above the deadband would it climb.
         if (thr > 0.5f + STICK_DEADBAND) {
             failure_reason = "PreArm: throttle above mid stick (ALT_HOLD)";
@@ -114,12 +190,20 @@ void UAVVehicle::on_arm() {
     _last_throttle = 0.0f;
     _althold_thr_lp = 0.0f;
     const auto& st = get_state();
+    _fs_nav_active = false;
+    _auto_disarm = false;
+    capture_targets();
     _target_altitude_m = st.altitude_valid ? st.altitude_m : 0.0f;
+    if (_mode == UAVFlightMode::AUTO) start_nav_task(nullptr);   // checked at prearm
 }
 
 void UAVVehicle::on_disarm() {
     reset_pids();
+    reset_position_control();
     _last_throttle = 0.0f;
+    _fs_nav_active = false;
+    _auto_disarm = false;
+    if (_nav) _nav->stop();
 }
 
 void UAVVehicle::set_gyro_filters(float lpf_hz, float notch_hz, float notch_bw_hz, float sample_hz) {
@@ -197,12 +281,60 @@ void UAVVehicle::update_land_detector(float desired_climb, float dt, bool requir
     }
 }
 
+void UAVVehicle::run_alt_hold(float target_roll, float target_pitch, float target_yaw_rate, float dt) {
+    const auto& state = get_state();
+    // Mid stick = hold altitude, outside the deadband = climb/descend rate.
+    const float stick = std::clamp(_user_input.throttle, 0.0f, 1.0f) - 0.5f;
+    float desired_climb;
+    if (std::fabs(stick) > STICK_DEADBAND) {
+        const float s = (std::fabs(stick) - STICK_DEADBAND) / (0.5f - STICK_DEADBAND);
+        desired_climb = std::copysign(s * MAX_CLIMB_RATE, stick);
+        _target_altitude_m = state.altitude_m;   // re-capture when the stick is released
+    } else {
+        desired_climb = _altitude_pid.update(_target_altitude_m, state.altitude_m, dt);
+    }
+
+    // On the ground, only a deliberate climb stick takes off (altitude noise
+    // around the target must not lift the vehicle). No windup while waiting.
+    if (_landed && stick <= STICK_DEADBAND) {
+        _demands = control::ControlDemands{};
+        reset_pids();
+        reset_position_control();
+        _target_altitude_m = state.altitude_m;
+        _last_throttle = 0.0f;
+        return;
+    }
+    const bool integrate = !_landed;
+    run_attitude(target_roll, target_pitch, target_yaw_rate, dt, integrate);
+    _demands.throttle = run_climb_rate(desired_climb, dt, integrate);
+    _last_throttle = _demands.throttle;
+    if (!_landed) {
+        const auto& e = state.euler_rad;
+        const float level = _demands.throttle * std::max(std::cos(e.x) * std::cos(e.y), 0.7f);
+        _althold_thr_lp = _althold_thr_lp <= 0.0f ? level : _althold_thr_lp + (level - _althold_thr_lp) * (dt / (1.0f + dt));
+    }
+    update_land_detector(desired_climb, dt);
+}
+
 void UAVVehicle::update_controller(float dt) {
     const auto& state = get_state();
+
+    // A failsafe RTL just ended (RC came back): the pilot's mode takes over again
+    // from where the vehicle is now.
+    if (_fs_nav_active) {
+        _fs_nav_active = false;
+        if (_nav) _nav->stop();
+        capture_targets();
+        if (nav_mode()) start_nav_task(nullptr);
+    }
 
     if (_mode == UAVFlightMode::MANUAL) {
         _demands = _user_input;
         _last_throttle = _demands.throttle;
+        return;
+    }
+    if (nav_mode()) {
+        update_nav(dt);
         return;
     }
 
@@ -210,43 +342,18 @@ void UAVVehicle::update_controller(float dt) {
     const float target_pitch = std::clamp(_user_input.pitch, -1.0f, 1.0f) * MAX_ANGLE_RAD;
     const float target_yaw_rate = std::clamp(_user_input.yaw, -1.0f, 1.0f) * MAX_YAW_RATE;
 
+    if (_mode == UAVFlightMode::POS_HOLD && state.altitude_valid) {
+        update_pos_hold(dt);
+        return;
+    }
     if (_mode == UAVFlightMode::ALT_HOLD && state.altitude_valid) {
-        // Mid stick = hold altitude, outside the deadband = climb/descend rate.
-        const float stick = std::clamp(_user_input.throttle, 0.0f, 1.0f) - 0.5f;
-        float desired_climb;
-        if (std::fabs(stick) > STICK_DEADBAND) {
-            const float s = (std::fabs(stick) - STICK_DEADBAND) / (0.5f - STICK_DEADBAND);
-            desired_climb = std::copysign(s * MAX_CLIMB_RATE, stick);
-            _target_altitude_m = state.altitude_m;   // re-capture when the stick is released
-        } else {
-            desired_climb = _altitude_pid.update(_target_altitude_m, state.altitude_m, dt);
-        }
-
-        // On the ground, only a deliberate climb stick takes off (altitude noise
-        // around the target must not lift the vehicle). No windup while waiting.
-        if (_landed && stick <= STICK_DEADBAND) {
-            _demands = control::ControlDemands{};
-            reset_pids();
-            _target_altitude_m = state.altitude_m;
-            _last_throttle = 0.0f;
-            return;
-        }
-        const bool integrate = !_landed;
-        run_attitude(target_roll, target_pitch, target_yaw_rate, dt, integrate);
-        _demands.throttle = run_climb_rate(desired_climb, dt, integrate);
-        _last_throttle = _demands.throttle;
-        if (!_landed) {
-            const auto& e = state.euler_rad;
-            const float level = _demands.throttle * std::max(std::cos(e.x) * std::cos(e.y), 0.7f);
-            _althold_thr_lp = _althold_thr_lp <= 0.0f ? level : _althold_thr_lp + (level - _althold_thr_lp) * (dt / (1.0f + dt));
-        }
-        update_land_detector(desired_climb, dt);
+        run_alt_hold(target_roll, target_pitch, target_yaw_rate, dt);
         return;
     }
 
-    // STABILIZE (or ALT_HOLD without an altitude estimate): pilot sets collective.
+    // STABILIZE (or ALT_HOLD / POS_HOLD without an altitude estimate): pilot sets collective.
     float thr_in = std::clamp(_user_input.throttle, 0.0f, 1.0f);
-    if (_mode == UAVFlightMode::ALT_HOLD) {
+    if (_mode == UAVFlightMode::ALT_HOLD || _mode == UAVFlightMode::POS_HOLD) {
         // Altitude estimate lost (e.g. the baro died): the pilot is still holding
         // the stick at mid for "hold", so mid stick must mean "the collective that was
         // just holding altitude", not 50 % collective (which climbs or sinks away).
@@ -271,14 +378,228 @@ void UAVVehicle::update_controller(float dt) {
     _last_throttle = _demands.throttle;
 }
 
-bool UAVVehicle::apply_failsafe_land(float dt) {
+// ---------------------------------------------------------------- position control
+
+void UAVVehicle::slew_velocity(float vn, float ve, float dt) {
+    float dn = vn - _vel_sp_n, de = ve - _vel_sp_e;
+    const float d = std::sqrt(dn * dn + de * de);
+    const float max_step = NAV_ACCEL_SLEW * dt;
+    if (d > max_step) {
+        dn *= max_step / d;
+        de *= max_step / d;
+    }
+    _vel_sp_n += dn;
+    _vel_sp_e += de;
+}
+
+void UAVVehicle::run_velocity(const math::Vector3f& vel, bool integrate, float dt, float& roll, float& pitch) {
+    const auto& st = get_state();
+    constexpr float G = 9.80665f;
+    const float en = _vel_sp_n - vel.x, ee = _vel_sp_e - vel.y;
+    // PI on velocity -> horizontal acceleration. The integrator learns wind and trim.
+    if (integrate) {
+        _vel_int_n += en * _pos_gains.vel_i * dt;
+        _vel_int_e += ee * _pos_gains.vel_i * dt;
+    }
+    const float im = std::sqrt(_vel_int_n * _vel_int_n + _vel_int_e * _vel_int_e);
+    if (im > NAV_VEL_IMAX) {
+        _vel_int_n *= NAV_VEL_IMAX / im;
+        _vel_int_e *= NAV_VEL_IMAX / im;
+    }
+    float an = en * _pos_gains.vel_p + _vel_int_n, ae = ee * _pos_gains.vel_p + _vel_int_e;
+    const float amax = G * std::tan(NAV_MAX_ANGLE_RAD);
+    const float am = std::sqrt(an * an + ae * ae);
+    if (am > amax) {
+        an *= amax / am;
+        ae *= amax / am;
+    }
+    // Earth-frame acceleration -> body forward / right -> pitch (nose down = forward) / roll.
+    const float c = std::cos(st.euler_rad.z), s = std::sin(st.euler_rad.z);
+    const float a_fwd = an * c + ae * s, a_right = -an * s + ae * c;
+    pitch = std::clamp(-std::atan(a_fwd / G), -NAV_MAX_ANGLE_RAD, NAV_MAX_ANGLE_RAD);
+    roll = std::clamp(std::atan(a_right * std::cos(pitch) / G), -NAV_MAX_ANGLE_RAD, NAV_MAX_ANGLE_RAD);
+}
+
+void UAVVehicle::run_position(float north, float east, float speed, float dt, float& roll, float& pitch) {
+    const auto& st = get_state();
+    const float en = north - st.position_ned.x, ee = east - st.position_ned.y;
+    const float d = std::sqrt(en * en + ee * ee);
+    // Speed toward the target: proportional close in, a braking profile further out,
+    // never above the requested speed.
+    const float v = std::min({std::max(speed, 0.0f), _pos_gains.pos_p * d, std::sqrt(2.0f * NAV_BRAKE_ACCEL * d)});
+    const float vn = d > 1e-3f ? en / d * v : 0.0f, ve = d > 1e-3f ? ee / d * v : 0.0f;
+    slew_velocity(vn, ve, dt);
+    run_velocity(dt, roll, pitch);
+}
+
+float UAVVehicle::yaw_rate_to(float yaw, float dt) const {
+    (void)dt;
+    float err = yaw - get_state().euler_rad.z;
+    while (err > static_cast<float>(M_PI)) err -= 2.0f * static_cast<float>(M_PI);
+    while (err < -static_cast<float>(M_PI)) err += 2.0f * static_cast<float>(M_PI);
+    return std::clamp(NAV_YAW_P * err, -NAV_MAX_YAW_RATE, NAV_MAX_YAW_RATE);
+}
+
+void UAVVehicle::update_pos_hold(float dt) {
+    const auto& st = get_state();
+    const float yaw_rate = std::clamp(_user_input.yaw, -1.0f, 1.0f) * MAX_YAW_RATE;
+    if (!st.position_valid) {
+        // GPS gone: altitude hold with the sticks flying the attitude, until it returns.
+        if (!_pos_lost_warned) {
+            post_event(4 /* WARNING */, "POS_HOLD: position lost, holding altitude only");
+            _pos_lost_warned = true;
+        }
+        _pos_hold_engaged = false;
+        reset_position_control();
+        run_alt_hold(std::clamp(_user_input.roll, -1.0f, 1.0f) * MAX_ANGLE_RAD,
+                     std::clamp(_user_input.pitch, -1.0f, 1.0f) * MAX_ANGLE_RAD, yaw_rate, dt);
+        return;
+    }
+    if (_pos_lost_warned) {
+        _pos_lost_warned = false;
+        _pos_n = st.position_ned.x;
+        _pos_e = st.position_ned.y;
+    }
+    float roll = 0.0f, pitch = 0.0f;
+    if (_landed) {
+        // Sitting on the ground: nothing to hold yet.
+        reset_position_control();
+        _pos_n = st.position_ned.x;
+        _pos_e = st.position_ned.y;
+        _pos_hold_engaged = false;
+    } else {
+        // Sticks: forward / right velocity in the body's heading frame.
+        const float fwd = -std::clamp(_user_input.pitch, -1.0f, 1.0f);
+        const float right = std::clamp(_user_input.roll, -1.0f, 1.0f);
+        const bool sticks = std::fabs(fwd) > STICK_DEADBAND || std::fabs(right) > STICK_DEADBAND;
+        if (sticks) {
+            const float c = std::cos(st.euler_rad.z), s = std::sin(st.euler_rad.z);
+            const float vf = fwd * POSHOLD_SPEED, vr = right * POSHOLD_SPEED;
+            slew_velocity(vf * c - vr * s, vf * s + vr * c, dt);
+            run_velocity(dt, roll, pitch);
+            _pos_hold_engaged = false;
+        } else if (!_pos_hold_engaged) {
+            // Released: brake to a stop, then hold the point where it stopped.
+            slew_velocity(0.0f, 0.0f, dt);
+            run_velocity(dt, roll, pitch);
+            const float v2 = st.velocity_ned.x * st.velocity_ned.x + st.velocity_ned.y * st.velocity_ned.y;
+            if (v2 < 0.3f * 0.3f && std::fabs(_vel_sp_n) + std::fabs(_vel_sp_e) < 0.05f) {
+                _pos_n = st.position_ned.x;
+                _pos_e = st.position_ned.y;
+                _pos_hold_engaged = true;
+            }
+        } else {
+            run_position(_pos_n, _pos_e, POSHOLD_SPEED, dt, roll, pitch);
+        }
+    }
+    run_alt_hold(roll, pitch, yaw_rate, dt);
+}
+
+void UAVVehicle::update_nav(float dt) {
+    const auto& st = get_state();
+    if (!st.position_valid || !st.altitude_valid || !_nav) {
+        // No position (GPS lost) or no altitude: the mission can't be flown. Land here,
+        // level, like the failsafe does; stay in LAND so the GCS sees why.
+        if (_mode != UAVFlightMode::LAND) {
+            post_event(2 /* CRITICAL */, "Position lost: landing");
+            _mode = UAVFlightMode::LAND;
+        }
+        if (_nav && _nav->task() != nav::Navigator::Task::NONE) _nav->stop();
+        if (land_in_place(dt, true)) _auto_disarm = true;
+        return;
+    }
+    if (_nav->task() == nav::Navigator::Task::NONE) {
+        const char* why = nullptr;
+        if (!start_nav_task(&why)) {
+            // Can't fly the task (e.g. mission cleared): hold here and say why once.
+            char t[51];
+            std::snprintf(t, sizeof(t), "%s refused: %s", _mode == UAVFlightMode::AUTO ? "AUTO" : "RTL",
+                          why ? why : "?");
+            post_event(4, t);
+            _mode = UAVFlightMode::POS_HOLD;
+            capture_targets();
+            update_pos_hold(dt);
+            return;
+        }
+    }
+    const nav::NavSetpoint& sp = _nav->update(st, _landed, dt);
+    fly_setpoint(sp, dt);
+    if (_nav->done_on_ground() && _landed) _auto_disarm = true;
+}
+
+void UAVVehicle::fly_setpoint(const nav::NavSetpoint& sp, float dt) {
+    using Kind = nav::NavSetpoint::Kind;
+    const auto& st = get_state();
+    if (sp.kind == Kind::IDLE) {
+        _demands = control::ControlDemands{};
+        reset_pids();
+        reset_position_control();
+        _last_throttle = 0.0f;
+        _landed = true;
+        return;
+    }
+    float n = _pos_n, e = _pos_e, alt = _target_altitude_m, speed = POSHOLD_SPEED;
+    if (sp.kind != Kind::NONE) {
+        n = sp.north;
+        e = sp.east;
+        alt = sp.alt;
+        speed = sp.speed > 0.0f ? sp.speed : POSHOLD_SPEED;
+    }
+    _pos_n = n;
+    _pos_e = e;
+    _target_altitude_m = alt;
+
+    float desired_climb;
+    if (sp.kind == Kind::LAND) {
+        desired_climb = -std::max(sp.descent_rate, 0.1f);
+    } else {
+        desired_climb = std::clamp(_altitude_pid.update(alt, st.altitude_m, dt), -NAV_MAX_DESCENT, MAX_CLIMB_RATE);
+        if (_landed && alt <= st.altitude_m + 0.5f) {
+            // On the ground with nothing to climb to: motors idle, nothing winds up.
+            _demands = control::ControlDemands{};
+            reset_pids();
+            reset_position_control();
+            _last_throttle = 0.0f;
+            return;
+        }
+    }
+
+    float roll = 0.0f, pitch = 0.0f, yaw_rate = 0.0f;
+    if (_landed) {
+        reset_position_control();   // spooling up / touching down: stay level
+    } else {
+        run_position(n, e, speed, dt, roll, pitch);
+        if (std::isfinite(sp.yaw)) {
+            _target_yaw = sp.yaw;
+        } else if (sp.kind == Kind::POSITION && !sp.holding) {
+            const float dn = n - st.position_ned.x, de = e - st.position_ned.y;
+            if (dn * dn + de * de > 3.0f * 3.0f) _target_yaw = std::atan2(de, dn);   // face the way it flies
+        }
+        yaw_rate = yaw_rate_to(_target_yaw, dt);
+    }
+    const bool integrate = !_landed;
+    run_attitude(roll, pitch, yaw_rate, dt, integrate);
+    _demands.throttle = run_climb_rate(desired_climb, dt, integrate);
+    _last_throttle = _demands.throttle;
+    update_land_detector(desired_climb, dt);
+}
+
+bool UAVVehicle::land_in_place(float dt, bool brake) {
     const auto& state = get_state();
     if (_landed && _last_throttle <= 0.0f) {
         _demands = control::ControlDemands{};
         return true;   // already on the ground
     }
-    // Level, no yaw, descend.
-    run_attitude(0.0f, 0.0f, 0.0f, dt, true);
+    // Level (or braking on the drag-model airspeed), no yaw, descend.
+    float roll = 0.0f, pitch = 0.0f;
+    if (brake && !_landed && _fusion && _fusion->tilt_aiding() == fusion::SensorFusion::TiltAiding::DRAG) {
+        _vel_sp_n = _vel_sp_e = 0.0f;
+        _vel_int_n = _vel_int_e = 0.0f;
+        run_velocity(_fusion->air_velocity_ned(), false, dt, roll, pitch);
+    } else {
+        reset_position_control();
+    }
+    run_attitude(roll, pitch, 0.0f, dt, true);
     if (state.altitude_valid) {
         _demands.throttle = run_climb_rate(-LAND_SPEED, dt, true);
     } else {
@@ -292,6 +613,43 @@ bool UAVVehicle::apply_failsafe_land(float dt) {
     return _landed;
 }
 
+bool UAVVehicle::apply_failsafe_land(float dt) {
+    const auto& state = get_state();
+    // RC loss / low battery with a good position and a home: fly home and land there
+    // (ArduPilot's default). Estimator, IMU or motor trouble: land right here.
+    const uint8_t r = _failsafe.reasons();
+    const bool rtl_ok = _failsafe_rtl && _nav && state.position_valid && state.altitude_valid &&
+                        _nav->home_valid() && !_motor_emergency &&
+                        !(r & (control::FS_ESTIMATOR | control::FS_NO_IMU | control::FS_MOTOR)) &&
+                        (r & (control::FS_RC_LOSS | control::FS_BATTERY));
+    if (rtl_ok) {
+        if (!_fs_nav_active) {
+            _fs_nav_active = true;
+            // Already in RTL / LAND: let that task carry on; otherwise go home.
+            const auto t = _nav->task();
+            const bool keep = (_mode == UAVFlightMode::RTL && t == nav::Navigator::Task::RTL) ||
+                              (_mode == UAVFlightMode::LAND && t == nav::Navigator::Task::LAND);
+            if (!keep) {
+                if (_landed && _last_throttle <= 0.0f) {
+                    _demands = control::ControlDemands{};
+                    return true;   // on the ground already: just disarm
+                }
+                _nav->start(nav::Navigator::Task::RTL, state, nullptr);
+                post_event(2 /* CRITICAL */, "Failsafe: returning home");
+            }
+        }
+        const nav::NavSetpoint& sp = _nav->update(state, _landed, dt);
+        fly_setpoint(sp, dt);
+        return _nav->done_on_ground() && _landed;
+    }
+    if (_fs_nav_active) {
+        // Lost the position during the failsafe RTL: land where we are.
+        _fs_nav_active = false;
+        _nav->stop();
+    }
+    return land_in_place(dt);
+}
+
 bool UAVVehicle::yaw_abandoned() const {
     if (!_matrix_mixer) return false;
     const auto st = _matrix_mixer->allocation_status();
@@ -300,6 +658,15 @@ bool UAVVehicle::yaw_abandoned() const {
 
 void UAVVehicle::step(float dt) {
     VehicleBase::step(dt);
+    if (_auto_disarm) {
+        // A navigator landing (AUTO / RTL / LAND) touched down: stop the motors.
+        _auto_disarm = false;
+        if (is_armed()) {
+            disarm();
+            post_event(6 /* INFO */, "Landed: disarmed");
+        }
+        return;
+    }
     if (!_motor_fdi_enabled || !_matrix_mixer || !is_armed()) return;
     // After a failure that already costs yaw (or more), the vehicle spins and the
     // detector's assumptions no longer hold: don't stack further verdicts on it.

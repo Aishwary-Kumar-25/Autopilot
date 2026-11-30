@@ -27,6 +27,8 @@ enum MavType : uint8_t {
 enum MavAutopilot : uint8_t { MAV_AUTOPILOT_GENERIC = 0 };
 enum MavModeFlag : uint8_t {
     MAV_MODE_FLAG_CUSTOM_MODE_ENABLED = 1,
+    MAV_MODE_FLAG_AUTO_ENABLED = 4,
+    MAV_MODE_FLAG_GUIDED_ENABLED = 8,
     MAV_MODE_FLAG_STABILIZE_ENABLED = 16,
     MAV_MODE_FLAG_MANUAL_INPUT_ENABLED = 64,
     MAV_MODE_FLAG_SAFETY_ARMED = 128,
@@ -45,7 +47,13 @@ enum MavSeverity : uint8_t {
 };
 enum MavParamType : uint8_t { MAV_PARAM_TYPE_INT32 = 6, MAV_PARAM_TYPE_REAL32 = 9 };
 enum MavCmd : uint16_t {
+    MAV_CMD_NAV_RETURN_TO_LAUNCH = 20,
+    MAV_CMD_NAV_LAND = 21,
     MAV_CMD_DO_SET_MODE = 176,
+    MAV_CMD_DO_PAUSE_CONTINUE = 193,
+    MAV_CMD_DO_SET_MISSION_CURRENT = 224,
+    MAV_CMD_MISSION_START = 300,
+    MAV_CMD_GET_HOME_POSITION = 410,
     MAV_CMD_PREFLIGHT_STORAGE = 245,
     MAV_CMD_COMPONENT_ARM_DISARM = 400,
     MAV_CMD_SET_MESSAGE_INTERVAL = 511,
@@ -61,6 +69,12 @@ enum MavSysStatusSensor : uint32_t {
 enum MavProtocolCapability : uint64_t {
     CAP_MISSION_INT = 1ull << 2, CAP_PARAM_FLOAT = 1ull << 1, CAP_COMMAND_INT = 1ull << 3,
     CAP_PARAM_ENCODE_BYTEWISE = 1ull << 4, CAP_MAVLINK2 = 1ull << 13,
+};
+enum MavMissionType : uint8_t { MAV_MISSION_TYPE_MISSION = 0, MAV_MISSION_TYPE_FENCE = 1, MAV_MISSION_TYPE_RALLY = 2,
+                                MAV_MISSION_TYPE_ALL = 255 };
+enum MavStandardMode : uint8_t {
+    MAV_STANDARD_MODE_NON_STANDARD = 0, MAV_STANDARD_MODE_POSITION_HOLD = 1, MAV_STANDARD_MODE_ALTITUDE_HOLD = 4,
+    MAV_STANDARD_MODE_SAFE_RECOVERY = 5, MAV_STANDARD_MODE_MISSION = 6, MAV_STANDARD_MODE_LAND = 7,
 };
 constexpr uint8_t MAV_COMP_ID_AUTOPILOT1 = 1;
 constexpr uint16_t ARM_DISARM_FORCE_MAGIC = 21196;
@@ -325,6 +339,237 @@ struct MissionAck {
     static constexpr uint32_t ID = 47;
     static constexpr uint8_t CRC_EXTRA = 153;
     uint8_t target_system{0}, target_component{0}, type{0}, mission_type{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u8(target_system); w.u8(target_component); w.u8(type); w.u8(mission_type);
+        return w.size();
+    }
+    static MissionAck decode(const uint8_t* p) {
+        Reader r(p); MissionAck m;
+        m.target_system = r.u8(); m.target_component = r.u8(); m.type = r.u8(); m.mission_type = r.u8();
+        return m;
+    }
+};
+
+/** MISSION_ITEM_INT (73): one mission item, lat/lon as degE7. */
+struct MissionItemInt {
+    static constexpr uint32_t ID = 73;
+    static constexpr uint8_t CRC_EXTRA = 38;
+    float param1{0}, param2{0}, param3{0}, param4{0};
+    int32_t x{0}, y{0};
+    float z{0};
+    uint16_t seq{0}, command{0};
+    uint8_t target_system{0}, target_component{0}, frame{0}, current{0}, autocontinue{0}, mission_type{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.f32(param1); w.f32(param2); w.f32(param3); w.f32(param4); w.i32(x); w.i32(y); w.f32(z);
+        w.u16(seq); w.u16(command); w.u8(target_system); w.u8(target_component); w.u8(frame); w.u8(current);
+        w.u8(autocontinue); w.u8(mission_type);
+        return w.size();
+    }
+    static MissionItemInt decode(const uint8_t* p) {
+        Reader r(p); MissionItemInt m;
+        m.param1 = r.f32(); m.param2 = r.f32(); m.param3 = r.f32(); m.param4 = r.f32(); m.x = r.i32(); m.y = r.i32();
+        m.z = r.f32(); m.seq = r.u16(); m.command = r.u16(); m.target_system = r.u8(); m.target_component = r.u8();
+        m.frame = r.u8(); m.current = r.u8(); m.autocontinue = r.u8(); m.mission_type = r.u8();
+        return m;
+    }
+};
+
+/** MISSION_ITEM (39, deprecated): same as MISSION_ITEM_INT with float lat/lon. Older GCSs. */
+struct MissionItemFloat {
+    static constexpr uint32_t ID = 39;
+    static constexpr uint8_t CRC_EXTRA = 254;
+    float param1{0}, param2{0}, param3{0}, param4{0}, x{0}, y{0}, z{0};
+    uint16_t seq{0}, command{0};
+    uint8_t target_system{0}, target_component{0}, frame{0}, current{0}, autocontinue{0}, mission_type{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.f32(param1); w.f32(param2); w.f32(param3); w.f32(param4); w.f32(x); w.f32(y); w.f32(z);
+        w.u16(seq); w.u16(command); w.u8(target_system); w.u8(target_component); w.u8(frame); w.u8(current);
+        w.u8(autocontinue); w.u8(mission_type);
+        return w.size();
+    }
+    static MissionItemFloat decode(const uint8_t* p) {
+        Reader r(p); MissionItemFloat m;
+        m.param1 = r.f32(); m.param2 = r.f32(); m.param3 = r.f32(); m.param4 = r.f32(); m.x = r.f32(); m.y = r.f32();
+        m.z = r.f32(); m.seq = r.u16(); m.command = r.u16(); m.target_system = r.u8(); m.target_component = r.u8();
+        m.frame = r.u8(); m.current = r.u8(); m.autocontinue = r.u8(); m.mission_type = r.u8();
+        return m;
+    }
+};
+
+/** MISSION_REQUEST_INT (51) and the deprecated MISSION_REQUEST (40): same fields. */
+template <uint32_t Id, uint8_t Crc>
+struct MissionRequestT {
+    static constexpr uint32_t ID = Id;
+    static constexpr uint8_t CRC_EXTRA = Crc;
+    uint16_t seq{0};
+    uint8_t target_system{0}, target_component{0}, mission_type{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u16(seq); w.u8(target_system); w.u8(target_component); w.u8(mission_type);
+        return w.size();
+    }
+    static MissionRequestT decode(const uint8_t* p) {
+        Reader r(p); MissionRequestT m;
+        m.seq = r.u16(); m.target_system = r.u8(); m.target_component = r.u8(); m.mission_type = r.u8();
+        return m;
+    }
+};
+using MissionRequestInt = MissionRequestT<51, 196>;
+using MissionRequest = MissionRequestT<40, 230>;
+
+struct MissionSetCurrent {
+    static constexpr uint32_t ID = 41;
+    static constexpr uint8_t CRC_EXTRA = 28;
+    uint16_t seq{0};
+    uint8_t target_system{0}, target_component{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u16(seq); w.u8(target_system); w.u8(target_component);
+        return w.size();
+    }
+    static MissionSetCurrent decode(const uint8_t* p) {
+        Reader r(p); MissionSetCurrent m;
+        m.seq = r.u16(); m.target_system = r.u8(); m.target_component = r.u8();
+        return m;
+    }
+};
+
+struct MissionCurrent {
+    static constexpr uint32_t ID = 42;
+    static constexpr uint8_t CRC_EXTRA = 28;
+    uint16_t seq{0};
+    uint16_t total{0};          // ext: number of items (UINT16_MAX = unknown)
+    uint8_t mission_state{0};   // ext: MISSION_STATE
+    uint8_t mission_mode{0};    // ext: 1 = in a mission mode
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u16(seq); w.u16(total); w.u8(mission_state); w.u8(mission_mode);
+        return w.size();
+    }
+    static MissionCurrent decode(const uint8_t* p) {
+        Reader r(p); MissionCurrent m;
+        m.seq = r.u16(); m.total = r.u16(); m.mission_state = r.u8(); m.mission_mode = r.u8();
+        return m;
+    }
+};
+
+struct MissionClearAll {
+    static constexpr uint32_t ID = 45;
+    static constexpr uint8_t CRC_EXTRA = 232;
+    uint8_t target_system{0}, target_component{0}, mission_type{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u8(target_system); w.u8(target_component); w.u8(mission_type);
+        return w.size();
+    }
+    static MissionClearAll decode(const uint8_t* p) {
+        Reader r(p); MissionClearAll m;
+        m.target_system = r.u8(); m.target_component = r.u8(); m.mission_type = r.u8();
+        return m;
+    }
+};
+
+struct MissionItemReached {
+    static constexpr uint32_t ID = 46;
+    static constexpr uint8_t CRC_EXTRA = 11;
+    uint16_t seq{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u16(seq);
+        return w.size();
+    }
+    static MissionItemReached decode(const uint8_t* p) {
+        Reader r(p); MissionItemReached m;
+        m.seq = r.u16();
+        return m;
+    }
+};
+
+struct NavControllerOutput {
+    static constexpr uint32_t ID = 62;
+    static constexpr uint8_t CRC_EXTRA = 183;
+    float nav_roll{0}, nav_pitch{0}, alt_error{0}, aspd_error{0}, xtrack_error{0};   // deg, deg, m, m/s, m
+    int16_t nav_bearing{0}, target_bearing{0};   // deg
+    uint16_t wp_dist{0};                         // m
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.f32(nav_roll); w.f32(nav_pitch); w.f32(alt_error); w.f32(aspd_error); w.f32(xtrack_error);
+        w.i16(nav_bearing); w.i16(target_bearing); w.u16(wp_dist);
+        return w.size();
+    }
+};
+
+struct HomePosition {
+    static constexpr uint32_t ID = 242;
+    static constexpr uint8_t CRC_EXTRA = 104;
+    int32_t latitude{0}, longitude{0}, altitude{0};   // degE7, degE7, mm MSL
+    float x{0}, y{0}, z{0};                            // local NED, m
+    float q[4]{1, 0, 0, 0};
+    float approach_x{0}, approach_y{0}, approach_z{0};
+    uint64_t time_usec{0};                             // ext
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.i32(latitude); w.i32(longitude); w.i32(altitude); w.f32(x); w.f32(y); w.f32(z);
+        for (float f : q) w.f32(f);
+        w.f32(approach_x); w.f32(approach_y); w.f32(approach_z);
+        w.u64(time_usec);
+        return w.size();
+    }
+    static HomePosition decode(const uint8_t* p) {
+        Reader r(p); HomePosition m;
+        m.latitude = r.i32(); m.longitude = r.i32(); m.altitude = r.i32(); m.x = r.f32(); m.y = r.f32(); m.z = r.f32();
+        for (float& f : m.q) f = r.f32();
+        m.approach_x = r.f32(); m.approach_y = r.f32(); m.approach_z = r.f32(); m.time_usec = r.u64();
+        return m;
+    }
+};
+
+/** AVAILABLE_MODES (435): one flight mode, so a GCS can show its name (QGC 4.4+). */
+struct AvailableModes {
+    static constexpr uint32_t ID = 435;
+    static constexpr uint8_t CRC_EXTRA = 134;
+    uint32_t custom_mode{0}, properties{0};
+    uint8_t number_modes{0}, mode_index{0}, standard_mode{0};   // mode_index is 1-based
+    char mode_name[36]{};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u32(custom_mode); w.u32(properties); w.u8(number_modes); w.u8(mode_index); w.u8(standard_mode);
+        w.chars(mode_name, 35);
+        return w.size();
+    }
+    static AvailableModes decode(const uint8_t* p) {
+        Reader r(p); AvailableModes m;
+        m.custom_mode = r.u32(); m.properties = r.u32(); m.number_modes = r.u8(); m.mode_index = r.u8();
+        m.standard_mode = r.u8(); r.chars(m.mode_name, 35);
+        return m;
+    }
+};
+
+struct CurrentMode {
+    static constexpr uint32_t ID = 436;
+    static constexpr uint8_t CRC_EXTRA = 193;
+    uint32_t custom_mode{0}, intended_custom_mode{0};
+    uint8_t standard_mode{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u32(custom_mode); w.u32(intended_custom_mode); w.u8(standard_mode);
+        return w.size();
+    }
+};
+
+/** AVAILABLE_MODES_MONITOR (437): seq changes when the mode list changes (vehicle switch). */
+struct AvailableModesMonitor {
+    static constexpr uint32_t ID = 437;
+    static constexpr uint8_t CRC_EXTRA = 30;
+    uint8_t seq{0};
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u8(seq);
+        return w.size();
+    }
 };
 
 struct ManualControl {

@@ -16,7 +16,7 @@ FailsafeAction Failsafe::update(const FailsafeInputs& in) {
     uint8_t reasons = FS_NONE;
 
     // RC link: armed without ever hearing from the pilot also counts as lost.
-    if (!in.rc_ever_received || (in.now_ms - in.last_rc_ms) > _cfg.rc_timeout_ms) {
+    if (!in.rc_optional && (!in.rc_ever_received || (in.now_ms - in.last_rc_ms) > _cfg.rc_timeout_ms)) {
         reasons |= FS_RC_LOSS;
     }
 

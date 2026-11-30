@@ -15,7 +15,19 @@
  *         COMMAND_LONG + COMMAND_INT: ARM_DISARM, DO_SET_MODE, SET_MESSAGE_INTERVAL,
  *         REQUEST_MESSAGE, REQUEST_AUTOPILOT_CAPABILITIES (others -> UNSUPPORTED),
  *         SET_MODE, MANUAL_CONTROL (joystick / QGC virtual joystick -> RC input),
- *         MISSION_REQUEST_LIST (answers "0 items"), TIMESYNC, PING.
+ *         TIMESYNC, PING.
+ * Missions (MAVLink mission protocol, as QGroundControl's Plan view speaks it):
+ *         upload (MISSION_COUNT -> MISSION_REQUEST_INT ... -> MISSION_ACK), download
+ *         (MISSION_REQUEST_LIST -> MISSION_COUNT, MISSION_REQUEST_INT -> MISSION_ITEM_INT),
+ *         MISSION_CLEAR_ALL, MISSION_SET_CURRENT; the deprecated float MISSION_ITEM /
+ *         MISSION_REQUEST too. Every item is checked on upload (nav::Mission::validate)
+ *         and the plan only replaces the current one once all items arrived. Fence and
+ *         rally lists: empty (uploads of them are refused). Commands MISSION_START,
+ *         NAV_RETURN_TO_LAUNCH, NAV_LAND, DO_SET_MISSION_CURRENT, DO_PAUSE_CONTINUE,
+ *         GET_HOME_POSITION.
+ *         Sends MISSION_CURRENT 1 Hz (+ on change), MISSION_ITEM_REACHED,
+ *         HOME_POSITION 0.2 Hz (+ on arming), NAV_CONTROLLER_OUTPUT 2 Hz while navigating,
+ *         AVAILABLE_MODES (on request) + AVAILABLE_MODES_MONITOR so QGC shows mode names.
  *
  *         SETUP_SIGNING, COMMAND PREFLIGHT_STORAGE (read / write / reset params).
  *
@@ -118,7 +130,7 @@ private:
 
     // Telemetry streams
     struct Stream { uint32_t msgid; uint32_t default_ms; uint32_t interval_ms; uint32_t last_ms; };
-    static constexpr size_t NUM_STREAMS = 7;
+    static constexpr size_t NUM_STREAMS = 11;
     Stream _streams[NUM_STREAMS];
 
     // Parameter list streaming
@@ -144,6 +156,25 @@ private:
     float _batt_v{-1.0f}, _batt_a{-1.0f};
     int _batt_pct{-1};
 
+    // Mission protocol: an upload in progress is collected here and only replaces
+    // the vehicle's mission once every item has arrived and passed validation.
+    struct MissionUpload {
+        bool active{false};
+        uint16_t count{0}, next{0};
+        uint8_t sysid{0}, compid{0};
+        bool legacy{false};          // GCS sent float MISSION_ITEMs: request with MISSION_REQUEST
+        uint32_t last_ms{0};
+        uint8_t retries{0};
+    };
+    MissionUpload _mup;
+    nav::MissionItem _upload_items[nav::Mission::MAX_ITEMS];
+    uint16_t _last_mission_seq{0xFFFF};
+    uint8_t _last_mission_state{0xFF};
+    uint32_t _last_mode{0xFFFFFFFF};
+    uint8_t _modes_seq{1};           // AVAILABLE_MODES_MONITOR: bumped when the mode list changes
+    static constexpr uint32_t MISSION_TIMEOUT_MS = 1500;
+    static constexpr uint8_t MISSION_RETRIES = 5;
+
     uint32_t now() const;
     void receive();
     void handle(const mavlink::Message& msg, bool signature_ok);
@@ -154,6 +185,22 @@ private:
     void handle_command(uint16_t command, const float p[7], uint8_t src_sys, uint8_t src_comp);
     void handle_manual_control(const mavlink::ManualControl& mc);
     bool set_custom_mode(uint32_t custom_mode);
+    // missions (comms/gcs_mission.cpp)
+    bool handle_mission(const mavlink::Message& msg);   // true if it was a mission message
+    void mission_upload_item(const nav::MissionItem& it, uint16_t seq, uint8_t mission_type, uint8_t src_sys,
+                             uint8_t src_comp, bool legacy);
+    void mission_request_next();
+    void mission_update(uint32_t now_ms);
+    void send_mission_ack(uint8_t sys, uint8_t comp, uint8_t result, uint8_t mission_type);
+    void send_mission_item(uint16_t seq, uint8_t sys, uint8_t comp, bool legacy);
+    void send_mission_current();
+    void send_home_position();
+    void send_nav_controller();
+    void send_available_mode(uint8_t index);   // 1-based
+    void send_current_mode();
+    void send_modes_monitor();
+    uint8_t handle_mission_command(uint16_t command, const float p[7]);   // MAV_RESULT, or 255 = not ours
+    bool mission_mode_active() const;
     bool set_base_mode(uint8_t base_mode, uint32_t custom_mode);
     void detect_events();
     void stream_telemetry(uint32_t now_ms);

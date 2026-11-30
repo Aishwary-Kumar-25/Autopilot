@@ -9,6 +9,7 @@
  */
 #include "comms/params.hpp"
 #include "vehicles/vehicle_manager.hpp"
+#include <string>
 
 namespace autopilot {
 namespace comms {
@@ -24,15 +25,20 @@ void register_vehicle_params(ParamStore& store, vehicles::VehicleManager& vm);
 void sync_learned_params(ParamStore& store, vehicles::VehicleManager& vm);
 
 /**
- * Flight modes, shared by every vehicle as MAVLink custom_mode 0..2:
- *   UAV  MANUAL / STABILIZE / ALT_HOLD
- *   UGV  MANUAL / HEADING_HOLD / SPEED_HOLD   (boat: same as UGV)
- *   ROV  MANUAL / STABILIZE / DEPTH_HOLD
+ * Flight modes = MAVLink custom_mode, numbered the same on every vehicle where they exist:
+ *   UAV  0 MANUAL, 1 STABILIZE, 2 ALT_HOLD, 3 POS_HOLD, 4 AUTO, 5 RTL, 6 LAND
+ *   UGV  0 MANUAL, 1 HEADING_HOLD, 2 SPEED_HOLD, 3 HOLD, 4 AUTO, 5 RTL   (boat: same as UGV)
+ *   ROV  0 MANUAL, 1 STABILIZE, 2 DEPTH_HOLD
  */
-constexpr uint32_t NUM_VEHICLE_MODES = 3;
-bool set_vehicle_mode(vehicles::VehicleManager& vm, uint32_t mode);
+constexpr uint32_t NUM_VEHICLE_MODES = 7;   // largest mode table (FLTMODE range)
+constexpr uint32_t MODE_POS_HOLD = 3, MODE_AUTO = 4, MODE_RTL = 5, MODE_LAND = 6;
+uint32_t vehicle_mode_count(vehicles::VehicleType type);
+/** Returns false (and a reason in *why when given) if the mode is unknown or can't be entered now. */
+bool set_vehicle_mode(vehicles::VehicleManager& vm, uint32_t mode, const char** why = nullptr);
 uint32_t get_vehicle_mode(vehicles::VehicleManager& vm);
 const char* vehicle_mode_name(vehicles::VehicleType type, uint32_t mode);
+/** Mode number from a name ("auto", "RTL", "loiter" = POS_HOLD, ...); -1 if unknown. */
+int vehicle_mode_from_name(vehicles::VehicleType type, const std::string& name);
 
 } // namespace comms
 } // namespace autopilot

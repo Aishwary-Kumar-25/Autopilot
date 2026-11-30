@@ -213,6 +213,13 @@ public:
     math::Vector3f body_to_ned(const math::Vector3f& v_body) const;
     math::Vector3f ned_to_body(const math::Vector3f& v_ned) const;
 
+    /** Lat/lon of the local position origin (position_ned = 0,0); false before the first GPS fix. */
+    bool get_origin(double& lat_deg, double& lon_deg) const {
+        lat_deg = _home_lat;
+        lon_deg = _home_lon;
+        return _have_home;
+    }
+
 private:
     drivers::SensorManager* _sensors{nullptr};
     MadgwickFilter _attitude_filter{0.1f};

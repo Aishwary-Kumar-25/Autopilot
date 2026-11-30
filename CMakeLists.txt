@@ -53,6 +53,8 @@ set(CORE_SOURCES
     vehicles/ugv/ugv_vehicle.cpp
     vehicles/rov/rov_vehicle.cpp
     vehicles/vehicle_manager.cpp
+    nav/mission.cpp
+    nav/navigator.cpp
     system/scheduler.cpp
     system/telemetry.cpp
     system/pubsub.hpp
@@ -63,6 +65,7 @@ set(CORE_SOURCES
     comms/params.cpp
     comms/vehicle_params.cpp
     comms/gcs_link.cpp
+    comms/gcs_mission.cpp
 )
 
 # MAVLink over UDP for SITL / desktop builds (POSIX sockets)
@@ -184,6 +187,11 @@ if(BUILD_TESTS)
     add_executable(test_gps_consistency tests/test_gps_consistency.cpp)
     target_link_libraries(test_gps_consistency PRIVATE autopilot_core pthread)
     add_test(NAME test_gps_consistency COMMAND test_gps_consistency)
+
+    # Missions: navigator, position control (POS_HOLD / AUTO / RTL / LAND), mission protocol
+    add_executable(test_missions tests/test_missions.cpp)
+    target_link_libraries(test_missions PRIVATE autopilot_core pthread)
+    add_test(NAME test_missions COMMAND test_missions)
 
     # MAVLink codec (golden frames from pymavlink) + GCS link behaviour
     add_executable(test_mavlink tests/test_mavlink.cpp)

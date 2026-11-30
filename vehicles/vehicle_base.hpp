@@ -6,6 +6,7 @@
 #include "control/arming_handler.hpp"
 #include "control/vehicle_mixer.hpp"
 #include "control/failsafe.hpp"
+#include "nav/navigator.hpp"
 #include <string>
 
 namespace autopilot {
@@ -31,6 +32,21 @@ public:
      */
     void attach_shared_stack(drivers::SensorManager* sensors, fusion::SensorFusion* fusion);
     bool uses_shared_stack() const { return _owned_sensors == nullptr; }
+
+    /**
+     * The shared mission navigator (VehicleManager owns it). Vehicles that can
+     * navigate use it in their AUTO / RTL / LAND / HOLD modes; without one those
+     * modes are refused.
+     */
+    void attach_navigator(nav::Navigator* nav) { _nav = nav; }
+    nav::Navigator* get_navigator() { return _nav; }
+
+    /**
+     * True while the vehicle flies itself (AUTO / RTL / LAND): no pilot input is
+     * needed, so it can be armed without RC (a ground station starts the mission)
+     * and losing RC does not interrupt it.
+     */
+    virtual bool rc_optional() const { return false; }
 
     virtual bool init();
 
@@ -105,6 +121,7 @@ protected:
     control::ControlDemands _demands;
 
     control::Failsafe _failsafe;
+    nav::Navigator* _nav{nullptr};
     uint32_t _last_rc_ms{0};
     bool _rc_received{false};
     float _battery_voltage{-1.0f};

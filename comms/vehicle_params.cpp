@@ -1,5 +1,7 @@
 #include "comms/vehicle_params.hpp"
+#include <cctype>
 #include <cmath>
+#include <string>
 
 namespace autopilot {
 namespace comms {
@@ -51,14 +53,40 @@ float read_gain(const math::PID& pid, Gain g) {
 
 } // namespace
 
-bool set_vehicle_mode(VehicleManager& vm, uint32_t mode) {
-    if (mode >= NUM_VEHICLE_MODES) return false;
+namespace {
+const char* const UAV_MODES[] = {"MANUAL", "STABILIZE", "ALT_HOLD", "POS_HOLD", "AUTO", "RTL", "LAND"};
+const char* const UGV_MODES[] = {"MANUAL", "HEADING_HOLD", "SPEED_HOLD", "HOLD", "AUTO", "RTL"};
+const char* const ROV_MODES[] = {"MANUAL", "STABILIZE", "DEPTH_HOLD"};
+constexpr uint32_t NUM_UAV_MODES = sizeof(UAV_MODES) / sizeof(UAV_MODES[0]);
+constexpr uint32_t NUM_UGV_MODES = sizeof(UGV_MODES) / sizeof(UGV_MODES[0]);
+constexpr uint32_t NUM_ROV_MODES = sizeof(ROV_MODES) / sizeof(ROV_MODES[0]);
+static_assert(NUM_UAV_MODES <= NUM_VEHICLE_MODES, "mode table");
+} // namespace
+
+uint32_t vehicle_mode_count(VehicleType type) {
+    switch (type) {
+        case VehicleType::UGV_GROUND_ROVER:
+        case VehicleType::USV_SURFACE_BOAT: return NUM_UGV_MODES;
+        case VehicleType::ROV_SUBMARINE: return NUM_ROV_MODES;
+        case VehicleType::UAV_MULTICOPTER:
+        default: return NUM_UAV_MODES;
+    }
+}
+
+bool set_vehicle_mode(VehicleManager& vm, uint32_t mode, const char** why) {
     auto* v = vm.get_active_vehicle();
-    if (auto* u = dynamic_cast<UAVVehicle*>(v)) u->set_mode(static_cast<vehicles::UAVFlightMode>(mode));
-    else if (auto* g = dynamic_cast<vehicles::UGVVehicle*>(v)) g->set_mode(static_cast<vehicles::UGVMode>(mode));
-    else if (auto* r = dynamic_cast<vehicles::ROVVehicle*>(v)) r->set_mode(static_cast<vehicles::ROVMode>(mode));
-    else return false;
-    return true;
+    if (!v) return false;
+    if (mode >= vehicle_mode_count(vm.get_active_type())) {
+        if (why) *why = "mode not available on this vehicle";
+        return false;
+    }
+    if (auto* u = dynamic_cast<UAVVehicle*>(v)) return u->set_mode(static_cast<vehicles::UAVFlightMode>(mode), why);
+    if (auto* g = dynamic_cast<vehicles::UGVVehicle*>(v)) return g->set_mode(static_cast<vehicles::UGVMode>(mode), why);
+    if (auto* r = dynamic_cast<vehicles::ROVVehicle*>(v)) {
+        r->set_mode(static_cast<vehicles::ROVMode>(mode));
+        return true;
+    }
+    return false;
 }
 
 uint32_t get_vehicle_mode(VehicleManager& vm) {
@@ -70,17 +98,25 @@ uint32_t get_vehicle_mode(VehicleManager& vm) {
 }
 
 const char* vehicle_mode_name(VehicleType type, uint32_t mode) {
-    static const char* const UAV[] = {"MANUAL", "STABILIZE", "ALT_HOLD"};
-    static const char* const UGV[] = {"MANUAL", "HEADING_HOLD", "SPEED_HOLD"};
-    static const char* const ROV[] = {"MANUAL", "STABILIZE", "DEPTH_HOLD"};
-    if (mode >= NUM_VEHICLE_MODES) return "UNKNOWN";
+    if (mode >= vehicle_mode_count(type)) return "UNKNOWN";
     switch (type) {
         case VehicleType::UGV_GROUND_ROVER:
-        case VehicleType::USV_SURFACE_BOAT: return UGV[mode];
-        case VehicleType::ROV_SUBMARINE: return ROV[mode];
+        case VehicleType::USV_SURFACE_BOAT: return UGV_MODES[mode];
+        case VehicleType::ROV_SUBMARINE: return ROV_MODES[mode];
         case VehicleType::UAV_MULTICOPTER:
-        default: return UAV[mode];
+        default: return UAV_MODES[mode];
     }
+}
+
+int vehicle_mode_from_name(VehicleType type, const std::string& name) {
+    std::string up;
+    for (char c : name) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (up == "LOITER" || up == "POSHOLD" || up == "POSITION") up = "POS_HOLD";
+    if (up == "MISSION") up = "AUTO";
+    for (uint32_t i = 0; i < vehicle_mode_count(type); ++i) {
+        if (up == vehicle_mode_name(type, i)) return static_cast<int>(i);
+    }
+    return -1;
 }
 
 void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
@@ -91,7 +127,7 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
     // ones that only know their own firmware's mode names.
     const int fltmode = store.add_live("FLTMODE", T::INT32, 0, NUM_VEHICLE_MODES - 1,
         [m] { return static_cast<float>(get_vehicle_mode(*m)); },
-        [m](float v) { return set_vehicle_mode(*m, static_cast<uint32_t>(v)); });
+        [m](float v) { return set_vehicle_mode(*m, static_cast<uint32_t>(v), nullptr); });
     // The mode is state, not configuration: always boot in the vehicle's default mode.
     if (fltmode >= 0) store.set_persistent(static_cast<size_t>(fltmode), false);
 
@@ -142,6 +178,43 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
             c.battery_low_v = v;
             a->get_failsafe().set_config(c);
         }
+        return true;
+    });
+
+    // RC loss / low battery with a good GPS position: 1 = return home and land (default),
+    // 0 = land where it is.
+    store.add("FS_RTL", T::INT32, 1.0f, 0, 1, [m](float v) {
+        if (auto* u = active_uav(*m)) u->set_failsafe_rtl(v >= 0.5f);
+        return true;
+    });
+
+    // ---- navigation / missions (shared navigator; see nav/navigator.hpp) ----
+    nav::Navigator* nv = &vm.get_navigator();
+    const nav::Navigator::Config nc = nv->config();
+    auto nav_param = [&store, nv](const char* name, float def, float lo, float hi, float nav::Navigator::Config::*field) {
+        store.add(name, ParamStore::Type::FLOAT, def, lo, hi, [nv, field](float v) {
+            nv->config().*field = v;
+            return true;
+        });
+    };
+    nav_param("WP_SPEED", nc.cruise_speed_m_s, 0.5f, 20.0f, &nav::Navigator::Config::cruise_speed_m_s);
+    nav_param("WP_SPEED_GND", nc.ground_speed_m_s, 0.2f, 10.0f, &nav::Navigator::Config::ground_speed_m_s);
+    nav_param("WP_RADIUS", nc.wp_radius_m, 0.3f, 50.0f, &nav::Navigator::Config::wp_radius_m);
+    nav_param("RTL_ALT", nc.rtl_alt_m, 2.0f, 120.0f, &nav::Navigator::Config::rtl_alt_m);
+    nav_param("LAND_SPEED", nc.land_speed_m_s, 0.2f, 2.0f, &nav::Navigator::Config::land_speed_m_s);
+    // Position controller gains (multicopter POS_HOLD / AUTO)
+    UAVVehicle* u0 = active_uav(vm);
+    const UAVVehicle::PosGains pg = u0 ? u0->pos_gains() : UAVVehicle::PosGains{};
+    store.add("WPNAV_POS_P", T::FLOAT, pg.pos_p, 0.1f, 5.0f, [m](float v) {
+        if (auto* u = active_uav(*m)) u->pos_gains().pos_p = v;
+        return true;
+    });
+    store.add("WPNAV_VEL_P", T::FLOAT, pg.vel_p, 0.1f, 10.0f, [m](float v) {
+        if (auto* u = active_uav(*m)) u->pos_gains().vel_p = v;
+        return true;
+    });
+    store.add("WPNAV_VEL_I", T::FLOAT, pg.vel_i, 0.0f, 5.0f, [m](float v) {
+        if (auto* u = active_uav(*m)) u->pos_gains().vel_i = v;
         return true;
     });
 

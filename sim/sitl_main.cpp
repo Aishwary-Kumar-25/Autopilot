@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -69,10 +70,12 @@ void usage(const char* argv0) {
         "  --sysid N           MAVLink system id (default 1)\n"
         "  --vehicle V         quad | rover | boat | sub (default quad); switch later from\n"
         "                      QGC with the VEHICLE_TYPE parameter (0 quad 1 rover 2 sub 3 boat)\n"
-        "  --mode N            0, 1 or 2 (or manual | stabilize | alt_hold); per vehicle:\n"
-        "                        quad  MANUAL / STABILIZE / ALT_HOLD   (default 1)\n"
-        "                        rover, boat  MANUAL / HEADING_HOLD / SPEED_HOLD\n"
-        "                        sub   MANUAL / STABILIZE / DEPTH_HOLD\n"
+        "  --mode M            number or name; per vehicle:\n"
+        "                        quad  0 MANUAL 1 STABILIZE (default) 2 ALT_HOLD 3 POS_HOLD\n"
+        "                              4 AUTO 5 RTL 6 LAND\n"
+        "                        rover, boat  0 MANUAL 1 HEADING_HOLD 2 SPEED_HOLD 3 HOLD 4 AUTO 5 RTL\n"
+        "                        sub   0 MANUAL 1 STABILIZE 2 DEPTH_HOLD\n"
+        "                      (AUTO needs a mission: upload one from QGC's Plan view first)\n"
         "  --current N,E       water current for the boat, m/s (default 0,0)\n"
         "  --frame N           multirotor rotor count: 4 quad, 6 hexa, 8 octa (sets UAV_ROTORS)\n"
         "  --fail-motor M@S    kill motor M (1-based) S seconds after arming, to watch the\n"
@@ -106,7 +109,7 @@ int main(int argc, char** argv) {
     std::string gcs_host = "127.0.0.1";
     uint16_t gcs_port = 14550, local_port = 0;
     uint8_t sysid = 1;
-    uint32_t mode = 1;
+    std::string mode_arg = "1";
     bool rc_neutral = false, quiet = false, wipe = false, signing_off = false;
     std::string storage_path = "autopilot_sitl.eeprom", passphrase;
     vehicles::VehicleType vtype = vehicles::VehicleType::UAV_MULTICOPTER;
@@ -145,8 +148,7 @@ int main(int argc, char** argv) {
         } else if (a == "--sysid") {
             sysid = static_cast<uint8_t>(std::atoi(next()));
         } else if (a == "--mode") {
-            const std::string m = next();
-            mode = (m == "manual" || m == "0") ? 0 : (m == "alt_hold" || m == "2") ? 2 : 1;
+            mode_arg = next();
         } else if (a == "--vehicle") {
             const std::string v = next();
             if (v == "quad" || v == "uav" || v == "copter") vtype = vehicles::VehicleType::UAV_MULTICOPTER;
@@ -302,7 +304,16 @@ int main(int argc, char** argv) {
     if (frame > 0 && vm.get_active_type() == vehicles::VehicleType::UAV_MULTICOPTER) {
         vm.configure_uav_rotors(static_cast<uint8_t>(frame));   // --frame beats a saved UAV_ROTORS
     }
-    comms::set_vehicle_mode(vm, mode);   // after load: a saved VEHICLE_TYPE may have replaced the vehicle
+    {   // after load: a saved VEHICLE_TYPE may have replaced the vehicle
+        int mode = -1;
+        if (!mode_arg.empty() && std::isdigit(static_cast<unsigned char>(mode_arg[0]))) mode = std::atoi(mode_arg.c_str());
+        else mode = comms::vehicle_mode_from_name(vm.get_active_type(), mode_arg);
+        const char* why = nullptr;
+        if (mode < 0 || !comms::set_vehicle_mode(vm, static_cast<uint32_t>(mode), &why)) {
+            std::fprintf(stderr, "--mode %s: %s; using the default mode\n", mode_arg.c_str(), why ? why : "unknown mode");
+            comms::set_vehicle_mode(vm, 1);
+        }
+    }
     if (world.sync()) apply_world_settings();   // physics body for the vehicle actually running
 
     comms::mavlink::Signing signing;
@@ -436,8 +447,9 @@ int main(int argc, char** argv) {
                                    env.sticks[5]);
             } else if (rc_neutral && !joystick) {
                 // centred sticks; a multicopter in ALT_HOLD reads mid throttle as "hold"
+                const uint32_t md = comms::get_vehicle_mode(vm);
                 const bool alt_hold = vm.get_active_type() == vehicles::VehicleType::UAV_MULTICOPTER &&
-                                      comms::get_vehicle_mode(vm) == 2;
+                                      (md == 2 || md == comms::MODE_POS_HOLD);
                 vm.set_user_inputs(0.0f, 0.0f, 0.0f, alt_hold ? 0.5f : 0.0f);
             }
         }

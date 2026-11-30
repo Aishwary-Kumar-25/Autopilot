@@ -48,7 +48,9 @@ GcsLink::GcsLink(hal::UARTDevice* port, vehicles::VehicleManager* vm, ParamStore
       _streams{{Heartbeat::ID, 1000, 1000, 0},        {SysStatus::ID, 1000, 1000, 0},
                {Attitude::ID, 100, 100, 0},           {VfrHud::ID, 250, 250, 0},
                {GlobalPositionInt::ID, 200, 200, 0},  {GpsRawInt::ID, 500, 500, 0},
-               {ServoOutputRaw::ID, 500, 500, 0}} {}
+               {ServoOutputRaw::ID, 500, 500, 0},     {MissionCurrent::ID, 1000, 1000, 0},
+               {HomePosition::ID, 5000, 5000, 0},     {NavControllerOutput::ID, 500, 500, 0},
+               {AvailableModesMonitor::ID, 5000, 5000, 0}} {}
 
 GcsLink::~GcsLink() {
     // The sensor manager outlives us: don't leave it calling into a dead object.
@@ -77,6 +79,7 @@ void GcsLink::update() {
     const uint32_t t = now();
     if (_signing) _signing->tick(t);
     receive();
+    mission_update(t);
     detect_events();
     if (_settings) _settings->update(_vm->is_armed(), t);
     stream_telemetry(t);
@@ -189,6 +192,7 @@ uint8_t GcsLink::handle_preflight_storage(int action) {
 
 void GcsLink::handle(const Message& msg, bool signature_ok) {
     if (msg.sysid == _cfg.sysid && msg.compid == _cfg.compid) return; // our own echo
+    if (handle_mission(msg)) return;
 
     switch (msg.msgid) {
         case Heartbeat::ID: {
@@ -270,17 +274,6 @@ void GcsLink::handle(const Message& msg, bool signature_ok) {
             handle_manual_control(m);
             break;
         }
-        case MissionRequestList::ID: {
-            const auto m = MissionRequestList::decode(msg.payload);
-            if (!for_us(m.target_system, m.target_component)) break;
-            MissionCount c;              // no mission storage yet: report an empty plan
-            c.count = 0;
-            c.target_system = msg.sysid;
-            c.target_component = msg.compid;
-            c.mission_type = m.mission_type;
-            send(c);
-            break;
-        }
         case Timesync::ID: {
             const auto m = Timesync::decode(msg.payload);
             if (m.tc1 != 0) break;       // a reply to someone else's request
@@ -311,7 +304,12 @@ void GcsLink::handle(const Message& msg, bool signature_ok) {
 }
 
 void GcsLink::handle_command(uint16_t command, const float p[7], uint8_t src_sys, uint8_t src_comp) {
-    uint8_t result = MAV_RESULT_UNSUPPORTED;
+    uint8_t result = handle_mission_command(command, p);
+    if (result != 255) {
+        send_ack(command, result, src_sys, src_comp);
+        return;
+    }
+    result = MAV_RESULT_UNSUPPORTED;
     switch (command) {
         case MAV_CMD_COMPONENT_ARM_DISARM: {
             if (p[0] > 0.5f) {
@@ -353,9 +351,30 @@ void GcsLink::handle_command(uint16_t command, const float p[7], uint8_t src_sys
             result = ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_UNSUPPORTED;
             break;
         }
-        case MAV_CMD_REQUEST_MESSAGE:
-            result = send_message_by_id(static_cast<uint32_t>(p[0])) ? MAV_RESULT_ACCEPTED : MAV_RESULT_UNSUPPORTED;
+        case MAV_CMD_REQUEST_MESSAGE: {
+            const uint32_t id = static_cast<uint32_t>(p[0]);
+            if (id == AvailableModes::ID) {
+                // param2: 1-based mode index, 0 = all of them
+                const uint32_t n = vehicle_mode_count(_vm->get_active_type());
+                const int idx = static_cast<int>(std::lround(p[1]));
+                if (idx == 0) {
+                    for (uint32_t i = 1; i <= n; ++i) send_available_mode(static_cast<uint8_t>(i));
+                    result = MAV_RESULT_ACCEPTED;
+                } else if (idx >= 1 && static_cast<uint32_t>(idx) <= n) {
+                    send_available_mode(static_cast<uint8_t>(idx));
+                    result = MAV_RESULT_ACCEPTED;
+                } else {
+                    result = MAV_RESULT_FAILED;
+                }
+                break;
+            }
+            if (id == HomePosition::ID && !_vm->get_navigator().home_valid()) {
+                result = MAV_RESULT_TEMPORARILY_REJECTED;   // no home yet (no GPS fix)
+                break;
+            }
+            result = send_message_by_id(id) ? MAV_RESULT_ACCEPTED : MAV_RESULT_UNSUPPORTED;
             break;
+        }
         case MAV_CMD_PREFLIGHT_STORAGE:
             result = handle_preflight_storage(static_cast<int>(std::lround(p[0])));
             break;
@@ -394,7 +413,14 @@ void GcsLink::handle_manual_control(const ManualControl& mc) {
 }
 
 bool GcsLink::set_custom_mode(uint32_t mode) {
-    if (!set_vehicle_mode(*_vm, mode)) return false;
+    const char* why = nullptr;
+    if (!set_vehicle_mode(*_vm, mode, &why)) {
+        char t[51];
+        std::snprintf(t, sizeof(t), "Mode %s refused: %s", vehicle_mode_name(_vm->get_active_type(), mode),
+                      why ? why : "not available");
+        send_statustext(MAV_SEVERITY_WARNING, t);
+        return false;
+    }
     char t[51];
     std::snprintf(t, sizeof(t), "Mode %s", vehicle_mode_name(_vm->get_active_type(), mode));
     send_statustext(MAV_SEVERITY_INFO, t);
@@ -403,11 +429,13 @@ bool GcsLink::set_custom_mode(uint32_t mode) {
 
 bool GcsLink::set_base_mode(uint8_t base_mode, uint32_t custom) {
     if (base_mode & MAV_MODE_FLAG_CUSTOM_MODE_ENABLED) return set_custom_mode(custom);
+    // AUTO flag: fly the mission.
+    if (base_mode & MAV_MODE_FLAG_AUTO_ENABLED) return set_custom_mode(MODE_AUTO);
     // GCSs that only speak base-mode flags (e.g. QGC with a generic autopilot):
     // STABILIZE flag -> STABILIZE (mode 1), manual-input only -> MANUAL (mode 0).
     if (base_mode & MAV_MODE_FLAG_STABILIZE_ENABLED) return set_custom_mode(1);
     if (base_mode & MAV_MODE_FLAG_MANUAL_INPUT_ENABLED) return set_custom_mode(0);
-    return false; // GUIDED / AUTO: no navigation modes yet
+    return false; // GUIDED: no guided (fly-to-point) mode yet
 }
 
 // ---------------------------------------------------------------- events
@@ -422,6 +450,9 @@ void GcsLink::detect_events() {
             std::snprintf(t, sizeof(t), "Vehicle: %s", _vm->get_active_type_name());
             send_statustext(MAV_SEVERITY_NOTICE, t);
             send_heartbeat(); // MAV_TYPE changed: tell the GCS now
+            ++_modes_seq;     // and its mode list changed
+            if (_modes_seq == 0) _modes_seq = 1;
+            send_modes_monitor();
         }
         _last_vehicle = v;
         _last_armed = _vm->is_armed();
@@ -430,13 +461,36 @@ void GcsLink::detect_events() {
     }
     if (!v) return;
 
-    // Vehicle events (motor failure, ...)
+    // Navigation status texts, then vehicle events (motor failure, "Landed: disarmed", ...)
+    auto& nv = _vm->get_navigator();
+    nav::Navigator::Event nev;
+    while (nv.pop_event(nev)) send_statustext(static_cast<MavSeverity>(nev.severity), nev.text);
     vehicles::VehicleBase::Event ev;
     while (v->pop_event(ev)) send_statustext(static_cast<MavSeverity>(ev.severity), ev.text);
+
+    // Navigation: items reached, current item / mission state, mode.
+    uint16_t reached;
+    while (nv.pop_reached(reached)) {
+        MissionItemReached r;
+        r.seq = reached;
+        send(r);
+    }
+    if (nv.current_seq() != _last_mission_seq || static_cast<uint8_t>(nv.mission_state()) != _last_mission_state) {
+        send_mission_current();
+    }
+    const uint32_t mode = custom_mode();
+    if (mode != _last_mode) {
+        if (_last_mode != 0xFFFFFFFF) {
+            send_heartbeat();   // the GCS shows the new mode now, not in up to a second
+            send_current_mode();
+        }
+        _last_mode = mode;
+    }
 
     const bool armed = _vm->is_armed();
     if (armed != _last_armed) {
         send_statustext(MAV_SEVERITY_INFO, armed ? "Armed" : "Disarmed");
+        if (armed) send_home_position();   // home is set at arming
         // Once per flight: save the signing clock, so after a reboot our
         // timestamps continue past everything the GCS has already seen.
         if (!armed && signing_enabled()) save_signing();
@@ -500,6 +554,11 @@ bool GcsLink::send_message_by_id(uint32_t msgid) {
         case GpsRawInt::ID: send_gps_raw(); return true;
         case ServoOutputRaw::ID: send_servo_output(); return true;
         case AutopilotVersion::ID: send_autopilot_version(); return true;
+        case MissionCurrent::ID: send_mission_current(); return true;
+        case HomePosition::ID: send_home_position(); return true;
+        case NavControllerOutput::ID: send_nav_controller(); return true;
+        case AvailableModesMonitor::ID: send_modes_monitor(); return true;
+        case CurrentMode::ID: send_current_mode(); return true;
         default: return false;
     }
 }
@@ -575,6 +634,7 @@ void GcsLink::send_heartbeat() {
     const bool armed = _vm->is_armed();
     hb.base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | MAV_MODE_FLAG_MANUAL_INPUT_ENABLED;
     if (hb.custom_mode != 0) hb.base_mode |= MAV_MODE_FLAG_STABILIZE_ENABLED;
+    if (mission_mode_active()) hb.base_mode |= MAV_MODE_FLAG_AUTO_ENABLED;
     if (armed) hb.base_mode |= MAV_MODE_FLAG_SAFETY_ARMED;
     const auto* v = _vm->get_active_vehicle();
     const auto fs = v ? v->get_failsafe().action() : control::FailsafeAction::NONE;

@@ -84,6 +84,11 @@ public:
     VehicleBase* get_active_vehicle() { return _active_vehicle.get(); }
     const fusion::VehicleState& get_latest_state() const { return _fusion->get_state(); }
 
+    /** The mission (uploaded by the GCS) and the navigator that flies it; shared by every profile. */
+    nav::Mission& get_mission() { return _mission; }
+    nav::Navigator& get_navigator() { return _nav; }
+    const nav::Navigator& get_navigator() const { return _nav; }
+
     // Pub/Sub Topics for external subscribers (e.g. Telemetry, Loggers, GCS)
     system::Topic<fusion::VehicleState>& get_state_topic() { return _state_topic; }
     system::Topic<control::ControlDemands>& get_demands_topic() { return _demands_topic; }
@@ -110,6 +115,10 @@ private:
     // Active vehicle (owns its controller, failsafe, arming and mixer)
     std::unique_ptr<VehicleBase> _active_vehicle;
     float _battery_voltage{-1.0f};
+
+    nav::Mission _mission;
+    nav::Navigator _nav{&_mission};
+    void update_navigation_inputs();
 
     void instantiate_vehicle(VehicleType type);
 };

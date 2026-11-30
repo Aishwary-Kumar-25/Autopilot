@@ -31,8 +31,11 @@ void VehicleManager::instantiate_vehicle(VehicleType type) {
             _active_vehicle = std::make_unique<UAVVehicle>(_hal);
             break;
     }
+    _nav.stop();   // a mission in progress belongs to the old profile's mode
+    _nav.config().ground_vehicle = type != VehicleType::UAV_MULTICOPTER;
     if (_active_vehicle) {
         _active_vehicle->attach_shared_stack(_sensors.get(), _fusion.get());
+        _active_vehicle->attach_navigator(&_nav);
         _active_vehicle->set_battery_voltage(_battery_voltage);
         if (previous) _active_vehicle->inherit_rc_link(*previous);
         if (_initialized) {
@@ -160,12 +163,24 @@ void VehicleManager::step(float dt) {
     // 3. Publish fresh state to Pub/Sub middleware
     _state_topic.publish(_fusion->get_state());
 
-    // 4. Vehicle runs controller + failsafe + mixer on the shared state
+    // 4. Navigation inputs: estimator origin and home position
+    update_navigation_inputs();
+
+    // 5. Vehicle runs controller + failsafe + mixer on the shared state
     if (_active_vehicle) {
         _active_vehicle->step(dt);
-        // 5. Publish the demands actually sent to the mixer (telemetry / logging)
+        // 6. Publish the demands actually sent to the mixer (telemetry / logging)
         _demands_topic.publish(_active_vehicle->get_demands());
     }
+}
+
+void VehicleManager::update_navigation_inputs() {
+    nav::GeoOrigin o;
+    o.valid = _fusion->get_origin(o.lat_deg, o.lon_deg);
+    _nav.set_origin(o);
+    const drivers::GPSSensor* gps = _sensors->get_active_gps();
+    const bool gps_alt = gps && gps->get_data().has_fix && gps->get_data().fix_type >= 3;
+    _nav.update_home(_fusion->get_state(), gps_alt, gps_alt ? gps->get_data().altitude_msl_m : 0.0f, is_armed());
 }
 
 } // namespace vehicles

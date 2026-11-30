@@ -18,9 +18,11 @@ cmake -S . -B build && cmake --build build -j
    General > Virtual Joystick**. The sticks arrive as `MANUAL_CONTROL`, which the
    autopilot treats as RC input, so RC-loss failsafe works when the sticks stop.
 3. Choose a flight mode. QGC's mode menu (Manual or Stabilized) works, and
-   `FLTMODE` in the parameter editor covers all three modes (0 MANUAL,
-   1 STABILIZE, 2 ALT_HOLD). `--mode alt_hold` on the command line starts in
-   ALT_HOLD.
+   `FLTMODE` in the parameter editor covers every mode (0 MANUAL, 1 STABILIZE,
+   2 ALT_HOLD, 3 POS_HOLD, 4 AUTO, 5 RTL, 6 LAND). `--mode alt_hold` on the
+   command line starts in ALT_HOLD.
+5. Missions: plan and upload in QGC's Plan view, then set `FLTMODE` to 4 and
+   arm. See [MISSIONS.md](MISSIONS.md).
 4. Arm from QGC with throttle at zero, then fly.
 
 Options: `--gcs HOST:PORT` (QGC on another PC or in WSL/VM),
@@ -51,10 +53,10 @@ same way.
 
 | VEHICLE_TYPE | Physics (`sim/`) | Outputs | Modes (FLTMODE 0 / 1 / 2) |
 |---|---|---|---|
-| 0 quad | `QuadModel`: 6-DOF, 4 motors | ch1-4 ESCs | MANUAL / STABILIZE / ALT_HOLD |
-| 1 rover | `RoverModel`: Ackermann, tyre grip limit | ch1 steering servo, ch2 ESC | MANUAL / HEADING_HOLD / SPEED_HOLD |
+| 0 quad | `QuadModel`: 6-DOF, 4 motors | ch1-4 ESCs | MANUAL / STABILIZE / ALT_HOLD (+ 3 POS_HOLD, 4 AUTO, 5 RTL, 6 LAND) |
+| 1 rover | `RoverModel`: Ackermann, tyre grip limit | ch1 steering servo, ch2 ESC | MANUAL / HEADING_HOLD / SPEED_HOLD (+ 3 HOLD, 4 AUTO, 5 RTL) |
 | 2 sub | `SubModel`: 6-DOF, buoyancy, righting moment, real thruster positions | ch1-6 thrusters (3/4/6/8) | MANUAL / STABILIZE / DEPTH_HOLD |
-| 3 boat | `BoatModel`: surge/sway/yaw hull, water current | ch1 port, ch2 starboard thruster | MANUAL / HEADING_HOLD / SPEED_HOLD |
+| 3 boat | `BoatModel`: surge/sway/yaw hull, water current | ch1 port, ch2 starboard thruster | MANUAL / HEADING_HOLD / SPEED_HOLD (+ 3 HOLD, 4 AUTO, 5 RTL) |
 
 Joystick mapping: on the rover and boat the forward stick is throttle and the
 yaw stick steers. On the sub the throttle stick is up/down (centre = hold), the
@@ -78,6 +80,11 @@ outputs differ.
 | GPS_RAW_INT | 2 Hz | fix type, satellites, raw position |
 | SERVO_OUTPUT_RAW | 2 Hz | the PWM output pins (µs) |
 | STATUSTEXT | on event | armed/disarmed, failsafe and its cause, sensor health changes, mode/profile changes, refused commands |
+| MISSION_CURRENT | 1 Hz + on change | active mission item, total, mission state |
+| MISSION_ITEM_REACHED | on event | each item as it is reached |
+| HOME_POSITION | on arming, 0.2 Hz | home (where the vehicle armed) |
+| NAV_CONTROLLER_OUTPUT | 2 Hz | target bearing, distance to waypoint, altitude error |
+| AVAILABLE_MODES / CURRENT_MODE | on request / on change | mode names for QGC 4.4+ |
 | AUTOPILOT_VERSION | on request / GCS connect | capabilities: MAVLINK2, PARAM_FLOAT, PARAM_ENCODE_BYTEWISE, COMMAND_INT, MISSION_INT |
 
 `MAV_CMD_SET_MESSAGE_INTERVAL` changes any of the streamed rates.
@@ -91,7 +98,7 @@ outputs differ.
 | COMMAND_LONG / COMMAND_INT | `COMPONENT_ARM_DISARM` (400), `DO_SET_MODE` (176), `SET_MESSAGE_INTERVAL` (511), `REQUEST_MESSAGE` (512), `REQUEST_AUTOPILOT_CAPABILITIES` (520). Anything else gets an ACK with `UNSUPPORTED` |
 | SET_MODE | custom mode, or base-mode flags for GCSs that only know those |
 | MANUAL_CONTROL | joystick to pilot input, mapped per vehicle (UAV: pitch/roll/thrust/yaw; rover: throttle/steer; sub: surge/sway/heave/yaw) |
-| MISSION_REQUEST_LIST | answers "0 items", so QGC's plan sync finishes cleanly |
+| Mission protocol | upload / download / clear / set current, INT and legacy float items, up to 128 items; `MISSION_START` (300), `NAV_RETURN_TO_LAUNCH` (20), `NAV_LAND` (21), `DO_SET_MISSION_CURRENT` (224), `DO_PAUSE_CONTINUE` (193), `GET_HOME_POSITION` (410). Fence and rally: 0 items. Details in [MISSIONS.md](MISSIONS.md) |
 | TIMESYNC, PING | answered |
 
 Safety rules:
@@ -108,7 +115,8 @@ Safety rules:
 |---|---|---|
 | VEHICLE_TYPE | int | 0 UAV, 1 UGV, 2 ROV. Switches the runtime profile (disarmed only) |
 | UAV_ROTORS / ROV_THRUSTERS | int | frame size (disarmed only) |
-| FLTMODE | int | flight mode 0..2 (names per vehicle, see `comms/vehicle_params.hpp`) |
+| FLTMODE | int | flight mode 0..6 (names per vehicle, see `comms/vehicle_params.hpp`) |
+| FS_RTL, WP_SPEED, WP_SPEED_GND, WP_RADIUS, RTL_ALT, LAND_SPEED, WPNAV_POS_P, WPNAV_VEL_P/I | | missions and RTL, see [MISSIONS.md](MISSIONS.md) |
 | FS_RC_TIMEOUT | int ms | RC-loss failsafe delay |
 | FS_BATT_LOW_V | float V | battery failsafe threshold (0 = off) |
 | MC_HOVER_THR | float | initial hover throttle (it keeps learning in flight) |
@@ -215,6 +223,8 @@ hal/stm32/stm32_flash.*            STM32 F4/F7/G4/H7 flash erase/program
 hal/posix/file_storage.*           SITL settings file
 comms/vehicle_params.*             the flight-stack parameter set + flight modes
 comms/gcs_link.*                   GcsLink: streams, commands, params, events
+comms/gcs_mission.cpp              GcsLink: mission protocol and mission commands
+nav/                               mission storage, navigator (see MISSIONS.md)
 hal/posix/udp_link.*               UDP transport (a hal::UARTDevice)
 sim/sitl_main.cpp                  real-time SITL app (quad + GPS + battery sim)
 tests/test_mavlink.cpp             golden frames + link behaviour (ctest)
@@ -237,12 +247,14 @@ pip install pymavlink
 python3 tools/sitl_gcs_check.py        # pymavlink as GCS: params, arm, climb, hold, land, disarm
 python3 tools/sitl_signing_check.py    # saved params across restarts, signing on/off, replay attack
 python3 tools/sitl_vehicles_check.py   # one SITL process switched rover -> boat -> sub -> quad from the GCS
+python3 tools/sitl_mission_check.py    # upload, download, fly a mission with no RC, RTL, land, disarm
 python3 tools/gen_mavlink_golden.py > tests/mavlink_golden.hpp   # after changing an encoder
 ```
 
 ## Not done yet
 
-- Missions and guided/auto modes, which need a navigation controller first.
+- GUIDED mode, geofence, rally points, and saving the mission to flash
+  (missions themselves are done, see MISSIONS.md).
 - GPS time is not yet fed into the signing clock (`Signing::advance_to()` is
   ready for it); until then the clock comes from storage and the GCS.
 - The STM32 flash driver compiles for F4 and H7 against the ST HAL API, but has

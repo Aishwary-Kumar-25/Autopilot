@@ -85,7 +85,7 @@ void VehicleBase::set_user_inputs(float roll, float pitch, float yaw, float thro
 
 bool VehicleBase::arm(std::string& failure_reason) {
     if (_arming.is_armed()) return true;
-    if (!_rc_received || now_ms() - _last_rc_ms > _failsafe.config().rc_timeout_ms) {
+    if (!rc_optional() && (!_rc_received || now_ms() - _last_rc_ms > _failsafe.config().rc_timeout_ms)) {
         failure_reason = "PreArm: no RC input";
         return false;
     }
@@ -144,6 +144,7 @@ void VehicleBase::step(float dt) {
         in.attitude_valid = get_state().attitude_valid;
         in.imu_usable = _sensors->has_healthy_imu();
         in.actuator_failure = actuator_failure_needs_land();
+        in.rc_optional = rc_optional();
         fs = _failsafe.update(in);
     }
 
