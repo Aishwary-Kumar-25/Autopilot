@@ -509,3 +509,4 @@ There is no flight hardware yet, so testing moved into simulation. Full guide:
   ROS 2 Jazzy).
 - **Simulator flow control**: the client reports `seen <t>`; at `--speedup 0`
   the SITL stays within 1 s of it, so busy machines no longer lose telemetry.
+- **Teammate quickstart and demo**: `docs/TEAM_QUICKSTART.md`, `tools/sim_demo.sh`.
