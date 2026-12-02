@@ -73,6 +73,10 @@ the setpoint with its own controller:
 - **Rover / boat** (`vehicles/ugv/ugv_vehicle.cpp`): steer to the waypoint,
   slow down in turns and near it, brake actively to a stop at the end.
 
+With a companion computer running vision safe landing, every multicopter landing
+(LAND, a mission LAND, RTL, a failsafe landing) moves to the flat, clear spot it
+reports once the vehicle is over the planned point; see [VISION_LANDING.md](VISION_LANDING.md).
+
 Home is where the vehicle armed. While disarmed it follows the vehicle, at
 arming it freezes and is sent to the GCS (HOME_POSITION).
 

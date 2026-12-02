@@ -27,6 +27,7 @@
  *
  * See docs/MAVLINK_QGC.md.
  */
+#include "comms/companion_link.hpp"
 #include "comms/gcs_link.hpp"
 #include "comms/settings.hpp"
 #include "hal/posix/file_storage.hpp"
@@ -67,6 +68,8 @@ void usage(const char* argv0) {
         "usage: %s [options]\n"
         "  --gcs HOST:PORT     where to send MAVLink (default 127.0.0.1:14550); 'off' = no GCS link\n"
         "  --port N            local UDP port to bind (default: any)\n"
+        "  --companion PORT    companion-computer MAVLink link on local UDP PORT (TELEM2: pose out,\n"
+        "                      LANDING_TARGET in; vision safe landing, comms/companion_link.hpp)\n"
         "  --sysid N           MAVLink system id (default 1)\n"
         "  --vehicle V         quad | rover | boat | sub (default quad); switch later from\n"
         "                      QGC with the VEHICLE_TYPE parameter (0 quad 1 rover 2 sub 3 boat)\n"
@@ -109,6 +112,7 @@ void usage(const char* argv0) {
 int main(int argc, char** argv) {
     std::string gcs_host = "127.0.0.1";
     uint16_t gcs_port = 14550, local_port = 0;
+    uint16_t companion_port = 0;
     uint8_t sysid = 1;
     std::string mode_arg = "1";
     bool rc_neutral = false, quiet = false, wipe = false, signing_off = false;
@@ -145,6 +149,8 @@ int main(int argc, char** argv) {
             const auto colon = v.rfind(':');
             gcs_host = v.substr(0, colon);
             if (colon != std::string::npos) gcs_port = static_cast<uint16_t>(std::atoi(v.c_str() + colon + 1));
+        } else if (a == "--companion") {
+            companion_port = static_cast<uint16_t>(std::atoi(next()));
         } else if (a == "--port") {
             local_port = static_cast<uint16_t>(std::atoi(next()));
         } else if (a == "--sysid") {
@@ -350,6 +356,21 @@ int main(int argc, char** argv) {
     cfg.sysid = sysid;
     cfg.trusted_link = true;   // SITL on this PC: SETUP_SIGNING may install a key (as over USB)
     comms::GcsLink link(&udp, &vm, &params, cfg);
+
+    // ---- companion computer link (TELEM2) ----
+    std::unique_ptr<hal::UdpLink> companion_udp;
+    std::unique_ptr<comms::CompanionLink> companion;
+    if (companion_port) {
+        // Replies to whoever talks to it first; until then sends to the next port up.
+        companion_udp = std::make_unique<hal::UdpLink>("127.0.0.1", static_cast<uint16_t>(companion_port + 1), companion_port);
+        if (!companion_udp->init()) {
+            std::fprintf(stderr, "companion UDP %u: %s\n", companion_port, companion_udp->last_error().c_str());
+            return 1;
+        }
+        comms::CompanionLink::Config ccfg;
+        ccfg.sysid = cfg.sysid;
+        companion = std::make_unique<comms::CompanionLink>(companion_udp.get(), &vm, ccfg);
+    }
     link.set_signing(&signing);
     link.set_settings(&settings);
     if (!gcs_off) link.send_statustext(comms::mavlink::MAV_SEVERITY_INFO, "E-Club autopilot SITL ready");
@@ -447,6 +468,7 @@ int main(int argc, char** argv) {
     while (!g_stop && !env.quit && (end_ticks == 0 || ticks < end_ticks)) {
         const uint32_t now_ms = hal.time().millis();
         if (!gcs_off) link.update();
+        if (companion) companion->update(now_ms);
 
         // Pilot input. Priority: bridge sticks > joystick (MANUAL_CONTROL) > --rc-neutral.
         // "rc off" from the bridge cuts all of them (RC-loss failsafe test).

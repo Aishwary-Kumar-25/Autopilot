@@ -138,6 +138,7 @@ bool SimBridge::open(uint16_t port, double rate_hz, bool any_interface) {
 void SimBridge::apply_env() {
     if (auto* quad = _world.as<QuadModel>()) {
         quad->wind = _env.wind;
+        quad->terrain = _env.terrain.empty() ? nullptr : &_env.terrain;
         if (_env.quad_mass > 0) quad->mass = _env.quad_mass;
         if (_env.quad_max_thrust > 0) quad->max_thrust = _env.quad_max_thrust;
         if (_env.quad_max_rpm > 0) {
@@ -488,6 +489,41 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         msg = "motor " + std::to_string(m);
         return true;
     }
+    if (cmd == "obstacle") {
+        // obstacle box N E SIZE_N SIZE_E HEIGHT | obstacle cyl N E RADIUS HEIGHT | obstacle clear
+        std::string kind;
+        in >> kind;
+        if (kind == "clear") {
+            _env.terrain.obstacles.clear();
+            apply_env();
+            msg = "obstacles cleared";
+            return true;
+        }
+        Obstacle o;
+        bool ok = false;
+        if (kind == "box") {
+            double sn, se;
+            ok = static_cast<bool>(in >> o.n >> o.e >> sn >> se >> o.height) && sn > 0 && se > 0 && o.height > 0;
+            o.kind = Obstacle::Kind::BOX;
+            o.half_n = sn / 2;
+            o.half_e = se / 2;
+        } else if (kind == "cyl" || kind == "cylinder") {
+            ok = static_cast<bool>(in >> o.n >> o.e >> o.radius >> o.height) && o.radius > 0 && o.height > 0;
+            o.kind = Obstacle::Kind::CYLINDER;
+        }
+        if (!ok) { msg = "usage: obstacle box N E SIZE_N SIZE_E HEIGHT | obstacle cyl N E RADIUS HEIGHT | obstacle clear"; return false; }
+        _env.terrain.obstacles.push_back(o);
+        apply_env();
+        msg = std::to_string(_env.terrain.obstacles.size()) + " obstacles";
+        return true;
+    }
+    if (cmd == "max_ahead") {
+        double s;
+        if (!(in >> s) || s < 0.02) { msg = "usage: max_ahead SECONDS (>= 0.02)"; return false; }
+        _max_ahead_s = s;
+        msg = "ok";
+        return true;
+    }
     if (cmd == "wind") { if (!read_v3(_env.wind)) { msg = "usage: wind n e d (m/s)"; return false; } apply_env(); return true; }
     if (cmd == "current") {
         if (!(in >> _env.current.x >> _env.current.y)) { msg = "usage: current n e (m/s)"; return false; }
@@ -789,6 +825,25 @@ void SimBridge::send_telemetry() {
     j.key("critical_misses"); j.num(_vm.topics().tier(system::Priority::CRITICAL).misses);
     j.key("critical_worst_gap_ms"); j.num(_vm.topics().tier(system::Priority::CRITICAL).worst_age_us * 1e-3);
     j.end_obj();
+
+    {   // ground under the vehicle (obstacles) and vision safe landing state
+        auto* quad = _world.as<QuadModel>();
+        j.key("ground_h"); j.num(_env.terrain.height(b.pos.x, b.pos.y, QuadModel::LEG_RADIUS));
+        j.key("collisions"); j.num(quad ? quad->collisions : 0);
+        auto& nv = _vm.get_navigator();
+        j.key("vland");
+        j.begin_obj();
+        j.key("rx"); j.num(nv.landing_targets_received());
+        j.key("fresh"); j.boolean(nv.landing_target_fresh());
+        const double lt[2] = {nv.landing_target_north(), nv.landing_target_east()};
+        j.key("target"); j.arr(lt, 2);
+        j.key("landing"); j.boolean(nv.landing());
+        j.key("active"); j.boolean(nv.vision_landing_active());
+        j.key("shift"); j.num(nv.vision_shift_m());
+        const double sp[2] = {nv.setpoint().north, nv.setpoint().east};
+        j.key("sp"); j.arr(sp, 2);
+        j.end_obj();
+    }
     j.key("motor_failed"); j.num(uav ? uav->last_failed_motor() + 1 : 0);   // 1-based, 0 = none
     if (uav) {
         // In-flight adaptive tuning: state 0 off, 1 learning, 2 tuned, 3 fallback (saved gains);

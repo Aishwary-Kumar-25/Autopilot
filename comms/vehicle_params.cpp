@@ -229,6 +229,15 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
     nav_param("WP_RADIUS", nc.wp_radius_m, 0.3f, 50.0f, &nav::Navigator::Config::wp_radius_m);
     nav_param("RTL_ALT", nc.rtl_alt_m, 2.0f, 120.0f, &nav::Navigator::Config::rtl_alt_m);
     nav_param("LAND_SPEED", nc.land_speed_m_s, 0.2f, 2.0f, &nav::Navigator::Config::land_speed_m_s);
+    // Vision safe landing: a companion computer's LANDING_TARGET moves the landing (nav/navigator.hpp)
+    store.add("VLAND_ENABLE", T::INT32, nc.vland_enable ? 1.0f : 0.0f, 0, 1, [nv](float v) {
+        nv->config().vland_enable = v >= 0.5f;
+        return true;
+    });
+    nav_param("VLAND_MAX_M", nc.vland_max_m, 1.0f, 50.0f, &nav::Navigator::Config::vland_max_m);
+    nav_param("VLAND_LOCK_ALT", nc.vland_lock_alt_m, 0.0f, 10.0f, &nav::Navigator::Config::vland_lock_alt_m);
+    nav_param("VLAND_WAIT", nc.vland_wait_s, 0.0f, 60.0f, &nav::Navigator::Config::vland_wait_s);
+    nav_param("VLAND_TIMEOUT", nc.vland_timeout_s, 0.2f, 10.0f, &nav::Navigator::Config::vland_timeout_s);
     // Position controller gains (multicopter POS_HOLD / AUTO)
     UAVVehicle* u0 = active_uav(vm);
     const UAVVehicle::PosGains pg = u0 ? u0->pos_gains() : UAVVehicle::PosGains{};

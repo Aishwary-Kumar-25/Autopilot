@@ -24,6 +24,7 @@
  */
 #include "drivers/sensor_interface.hpp"
 #include "sim/sim_body.hpp"
+#include "sim/terrain.hpp"
 #include "hal/hal.hpp"
 #include <cmath>
 #include <cstdint>
@@ -69,6 +70,9 @@ public:
     std::deque<std::pair<double, std::array<double, MAX_MOTORS>>> _lat_q;   // latency buffer
     double _clock = 0.0;
     double max_touchdown_speed = 0.0;
+    const Terrain* terrain{nullptr};      // obstacles to land on (sim/terrain.hpp); null = flat ground
+    static constexpr double LEG_RADIUS = 0.25;   // landing gear footprint, m
+    int collisions{0};                    // times it hit an obstacle's side instead of landing on top
 
     QuadModel() {
         for (double& h : motor_health) h = 1.0;
@@ -171,7 +175,7 @@ public:
                    air * (0.5 * rho * drag_cda * airspeed);
         accel_ned = force * (1.0 / mass);
 
-        // Ground contact at altitude 0
+        // Ground contact: altitude 0, or the top of an obstacle under the landing gear
         if (on_ground) {
             if (accel_ned.z < 0) {           // net upward force: lift off
                 on_ground = false;
@@ -183,10 +187,13 @@ public:
             }
         }
         vel = vel + accel_ned * dt;
+        const double z_before = pos.z;
         pos = pos + vel * dt;
-        if (pos.z >= 0.0) {                  // touchdown
+        const double ground_z = terrain ? -terrain->height(pos.x, pos.y, LEG_RADIUS) : 0.0;
+        if (pos.z >= ground_z) {             // touchdown
             max_touchdown_speed = std::fmax(max_touchdown_speed, vel.z);
-            pos.z = 0.0;
+            if (z_before > ground_z + 0.3) ++collisions;   // ran into its side, well below the top
+            pos.z = ground_z;
             vel = V3();
             accel_ned = V3();
             omega = V3();

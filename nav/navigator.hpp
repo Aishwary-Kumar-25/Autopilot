@@ -22,6 +22,21 @@
  *                    (faster above LAND_SLOW_ALT) until the vehicle detects touchdown
  *   RTL              climb to RTL_ALT (if lower), fly home, land (ground vehicles: drive
  *                    home and stop). Already within RTL_HOME_RADIUS of home: land at once.
+ *
+ * Vision safe landing (multicopter, VLAND_ENABLE = 1): a companion computer that
+ * looks at the ground sends the spot it judged flat and clear (MAVLink
+ * LANDING_TARGET, nav/landing_target.hpp). Every landing (LAND mode, a mission LAND,
+ * RTL, a failsafe landing) first flies to its planned point as usual; once there,
+ * a fresh spot (younger than VLAND_TIMEOUT, and sent after the vehicle got there)
+ * within VLAND_MAX_M of the planned point replaces it: the vehicle flies over at its current height (or shifts while
+ * descending, if the spot is close), settles and descends there. Spots keep
+ * updating during the descent until VLAND_LOCK_ALT, below which the spot is frozen
+ * (a camera that close to the ground, in its own downwash, is not trusted).
+ * If the companion has been heard recently but has not offered a spot yet, the
+ * vehicle hovers over the planned point for up to VLAND_WAIT seconds first; then it
+ * lands at the planned point. Spots farther than VLAND_MAX_M are ignored (a
+ * confused or hostile companion can't lead the vehicle away). With no companion
+ * at all, landing is exactly as before.
  *   DO_CHANGE_SPEED  new horizontal speed for the rest of the mission
  *   DO_JUMP          go to item param1, param2 times (-1 = forever)
  *   other DO_* / CONDITION_*: skipped (reported once)
@@ -34,6 +49,7 @@
  */
 #include "fusion/state_types.hpp"
 #include "nav/geo.hpp"
+#include "nav/landing_target.hpp"
 #include "nav/mission.hpp"
 #include <cmath>
 #include <cstdint>
@@ -72,6 +88,12 @@ public:
         float land_slow_alt_m{5.0f};
         float brake_accel_m_s2{2.5f};     // for the stopping point (how far it coasts when told to stop)
         bool ground_vehicle{false};       // rover / boat: 2D, no takeoff, LAND / RTL end in a stop
+        // Vision safe landing (see the header comment)
+        bool vland_enable{true};          // VLAND_ENABLE
+        float vland_max_m{10.0f};         // VLAND_MAX_M: farthest a spot may be from the planned point
+        float vland_lock_alt_m{1.5f};     // VLAND_LOCK_ALT: below this height the spot no longer moves
+        float vland_wait_s{8.0f};         // VLAND_WAIT: hover this long for a first spot (companion heard)
+        float vland_timeout_s{1.5f};      // VLAND_TIMEOUT: a spot older than this is not used
     };
     enum class Task : uint8_t { NONE, MISSION, RTL, LAND };
     // MAVLink MISSION_STATE
@@ -99,6 +121,29 @@ public:
     float home_alt() const { return _home_alt; }          // estimator altitude frame
     float home_alt_msl() const { return _home_msl; }
     bool home_latlon(double& lat, double& lon) const;
+
+    /** Monotonic time (ms) for landing-target ages. VehicleManager feeds the HAL clock every loop. */
+    void set_clock_ms(uint32_t now_ms) { _now_ms = now_ms; }
+
+    // ---- vision safe landing ----
+    /**
+     * A LANDING_TARGET from the companion computer. Converted to the local frame
+     * and stored; the navigator uses it on its next update if a landing is in
+     * progress. Returns false if the message can't be used.
+     */
+    bool set_landing_target(const LandingTargetMeas& m, const fusion::VehicleState& st);
+    bool landing_target_fresh() const {
+        return _lt_count > 0 && (_now_ms - _lt_ms) <= static_cast<uint32_t>(_cfg.vland_timeout_s * 1000.0f);
+    }
+    float landing_target_north() const { return _lt_n; }
+    float landing_target_east() const { return _lt_e; }
+    uint32_t landing_targets_received() const { return _lt_count; }
+    /** The landing in progress is going to a spot the companion picked. */
+    bool vision_landing_active() const { return landing() && _vl_used; }
+    /** How far that spot is from the planned landing point, m. */
+    float vision_shift_m() const;
+    /** A landing (LAND item, LAND mode, RTL's final descent) is in progress. */
+    bool landing() const { return _task != Task::NONE && _cmd == CMD_NAV_LAND && _phase != Phase::DONE; }
 
     // ---- tasks ----
     /**
@@ -156,6 +201,17 @@ private:
     uint32_t _mission_version{0};
     uint16_t _cmd{0};             // command of the item being flown (CMD_NAV_*)
     float _land_wait_s{0.0f};     // time spent over the landing point waiting to settle
+    // vision safe landing
+    uint32_t _now_ms{0};
+    uint32_t _lt_ms{0}, _lt_count{0};   // last LANDING_TARGET: when, how many so far
+    float _lt_n{0.0f}, _lt_e{0.0f};
+    float _land_plan_n{0.0f}, _land_plan_e{0.0f};   // the landing point before vision moved it
+    bool _vl_armed{false};        // reached the planned point: spots may now move the landing
+    bool _vl_used{false};         // the landing is going to a companion's spot
+    bool _vl_far_told{false}, _vl_wait_told{false}, _vl_wait_started{false}, _vl_gave_up{false};
+    uint32_t _vl_wait_start_ms{0}, _vl_armed_ms{0};
+    float _vl_told_n{0.0f}, _vl_told_e{0.0f};   // spot last announced to the GCS
+    static constexpr uint32_t COMPANION_RECENT_MS = 30000;   // "companion is running" if heard this recently
     static constexpr float LAND_SETTLE_SPEED = 0.5f;   // m/s: start the descent below this ground speed
     static constexpr float LAND_SETTLE_MAX_S = 5.0f;   // ...or after this long over the landing point
     float _hold_s{0.0f};          // remaining hold / delay time
@@ -181,7 +237,13 @@ private:
     void advance(const fusion::VehicleState& st);
     void finish_mission(const fusion::VehicleState& st);
     void begin_rtl(const fusion::VehicleState& st);
+    /** A new landing at a planned point (resets the vision state). */
+    void start_landing(float north, float east, const fusion::VehicleState& st);
     void begin_land(float north, float east, const fusion::VehicleState& st);
+    /** Move the landing to the companion's spot when there is a usable one. */
+    void apply_vision(const fusion::VehicleState& st);
+    /** Hover over the planned point a little longer, waiting for the companion's first spot? */
+    bool wait_for_vision(const fusion::VehicleState& st);
     void hold_here(const fusion::VehicleState& st, float alt);
     /**
      * Where to stop: the current target if the vehicle has (almost) reached it,

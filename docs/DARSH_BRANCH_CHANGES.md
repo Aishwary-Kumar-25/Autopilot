@@ -686,3 +686,26 @@ Full write-up: [PREDICTIVE_FAILSAFE.md](PREDICTIVE_FAILSAFE.md).
 - Tests: `tests/test_predictive_failsafe.cpp` (time model, energy, voltage trend
   with load steps, GPS trend incl. no false alarm on a steady or mediocre fix, and
   two closed-loop SITL flights).
+
+---
+
+# Vision safe landing (Arv's idea)
+
+Full description: [VISION_LANDING.md](VISION_LANDING.md).
+
+- **Firmware**: every multicopter landing (LAND, mission LAND, RTL, failsafe)
+  goes to a flat, clear spot sent by a companion computer (MAVLink
+  LANDING_TARGET, local / offset / body frames or camera angles), once the
+  vehicle is over the planned point. Guarded: spots older than 1.5 s, sent
+  before arrival, or more than `VLAND_MAX_M` from the plan are ignored; the spot
+  freezes below 1.5 m; at most `VLAND_WAIT` s of hovering for a first spot, then
+  it lands as planned. No companion: unchanged. New `comms/companion_link.*`
+  (TELEM2: pose out, LANDING_TARGET in), `nav/landing_target.*`, params `VLAND_*`.
+- **Companion (simulated)**: `ros2/autopilot_sim/autopilot_sim/safe_landing.py`:
+  downward depth camera ray-cast against obstacles, height map in the flight
+  controller's frame, nearest spot with 1.25 m of seen, flat ground around it.
+- **Simulator**: `obstacle` bridge command (the quad lands on top of obstacles),
+  `--companion PORT`, `max_ahead`, scenario `world:` / `companion:` keys, checks
+  `landed_clear`, `vision_landing`, `no_collisions`; four scenarios.
+- **Tests**: `test_vision_landing` (492 checks), `test/test_safe_landing.py`,
+  scenarios 22/22, the four landing scenarios 120/120 randomized.

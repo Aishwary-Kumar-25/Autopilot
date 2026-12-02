@@ -48,6 +48,7 @@ struct SimEnv {
     bool sticks_active{false};
     float sticks[6]{0, 0, 0, 0, 0, 0};   // roll, pitch, yaw, throttle, forward, lateral
     bool rc_lost{false};           // stop feeding any pilot input -> RC-loss failsafe
+    Terrain terrain;               // obstacles on the ground (the multicopter lands on them)
     bool quit{false};              // "quit" received
     SimEnv() { for (double& h : motor_health) h = 1.0; }
 };
@@ -106,10 +107,10 @@ public:
      * silent for a second, or one that never sends "seen".
      */
     bool too_far_ahead(double t) const {
-        return _flow && t - _seen_t > MAX_AHEAD_S &&
+        return _flow && t - _seen_t > _max_ahead_s &&
                std::chrono::steady_clock::now() - _seen_wall < std::chrono::seconds(5); // a client that went quiet for 5 s is gone
     }
-    static constexpr double MAX_AHEAD_S = 1.0;
+    static constexpr double MAX_AHEAD_S = 1.0;   // default; "max_ahead <s>" changes it (a companion in the loop wants less)
 
 private:
     vehicles::VehicleManager& _vm;
@@ -131,6 +132,7 @@ private:
     uint64_t _seq{0};
     bool _started{false};
     bool _flow{false};
+    double _max_ahead_s{MAX_AHEAD_S};
     double _seen_t{0.0};
     std::chrono::steady_clock::time_point _seen_wall{};
 

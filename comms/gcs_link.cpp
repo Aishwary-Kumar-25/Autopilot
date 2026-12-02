@@ -1,4 +1,5 @@
 #include "comms/gcs_link.hpp"
+#include "comms/companion_link.hpp"
 #include "comms/vehicle_params.hpp"
 #include <algorithm>
 #include <cmath>
@@ -267,6 +268,9 @@ void GcsLink::handle(const Message& msg, bool signature_ok) {
             set_base_mode(m.base_mode, m.custom_mode);
             break;
         }
+        case LandingTarget::ID:
+            handle_landing_target(*_vm, LandingTarget::decode(msg.payload));
+            break;
         case ManualControl::ID: {
             const auto m = ManualControl::decode(msg.payload);
             if (m.target != _cfg.sysid || !_cfg.accept_manual_control) break;

@@ -61,6 +61,7 @@ set(CORE_SOURCES
     vehicles/vehicle_manager.cpp
     nav/mission.cpp
     nav/navigator.cpp
+    nav/landing_target.cpp
     system/scheduler.cpp
     system/telemetry.cpp
     system/pubsub.hpp
@@ -72,6 +73,7 @@ set(CORE_SOURCES
     comms/vehicle_params.cpp
     comms/gcs_link.cpp
     comms/gcs_mission.cpp
+    comms/companion_link.cpp
 )
 
 # MAVLink over UDP for SITL / desktop builds (POSIX sockets)
@@ -203,6 +205,9 @@ if(BUILD_TESTS)
     add_executable(test_missions tests/test_missions.cpp)
     target_link_libraries(test_missions PRIVATE autopilot_core pthread)
     add_test(NAME test_missions COMMAND test_missions)
+    add_executable(test_vision_landing tests/test_vision_landing.cpp)
+    target_link_libraries(test_vision_landing PRIVATE autopilot_core pthread)
+    add_test(NAME test_vision_landing COMMAND test_vision_landing)
 
     # Predictive failsafe: energy to get home, voltage trend, GPS trend (+ closed loop in SITL)
     add_executable(test_predictive_failsafe tests/test_predictive_failsafe.cpp)

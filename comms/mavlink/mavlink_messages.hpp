@@ -21,7 +21,7 @@ namespace mavlink {
 
 // ---- enums used by this stack (subset of common.xml / minimal.xml) ----
 enum MavType : uint8_t {
-    MAV_TYPE_GENERIC = 0, MAV_TYPE_QUADROTOR = 2, MAV_TYPE_GCS = 6, MAV_TYPE_GROUND_ROVER = 10, MAV_TYPE_SURFACE_BOAT = 11,
+    MAV_TYPE_GENERIC = 0, MAV_TYPE_ONBOARD_CONTROLLER = 18, MAV_TYPE_QUADROTOR = 2, MAV_TYPE_GCS = 6, MAV_TYPE_GROUND_ROVER = 10, MAV_TYPE_SURFACE_BOAT = 11,
     MAV_TYPE_SUBMARINE = 12, MAV_TYPE_HEXAROTOR = 13, MAV_TYPE_OCTOROTOR = 14, MAV_TYPE_TRICOPTER = 15,
 };
 enum MavAutopilot : uint8_t { MAV_AUTOPILOT_GENERIC = 0 };
@@ -266,6 +266,60 @@ struct Attitude {
         Reader r(p); Attitude m;
         m.time_boot_ms = r.u32(); m.roll = r.f32(); m.pitch = r.f32(); m.yaw = r.f32();
         m.rollspeed = r.f32(); m.pitchspeed = r.f32(); m.yawspeed = r.f32();
+        return m;
+    }
+};
+
+/** LOCAL_POSITION_NED (32): the estimator's local position, for a companion computer. */
+struct LocalPositionNed {
+    static constexpr uint32_t ID = 32;
+    static constexpr uint8_t CRC_EXTRA = 185;
+    uint32_t time_boot_ms{0};
+    float x{0}, y{0}, z{0}, vx{0}, vy{0}, vz{0};   // m, m/s, NED from the estimator's origin
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u32(time_boot_ms); w.f32(x); w.f32(y); w.f32(z); w.f32(vx); w.f32(vy); w.f32(vz);
+        return w.size();
+    }
+    static LocalPositionNed decode(const uint8_t* p) {
+        Reader r(p); LocalPositionNed m;
+        m.time_boot_ms = r.u32(); m.x = r.f32(); m.y = r.f32(); m.z = r.f32();
+        m.vx = r.f32(); m.vy = r.f32(); m.vz = r.f32();
+        return m;
+    }
+};
+
+/**
+ * LANDING_TARGET (149): where to land, from a companion computer (a vision
+ * safe-landing / precision-landing node). Either a position (position_valid = 1,
+ * x/y/z in `frame`) or the target's angles in a downward camera (angle_x right,
+ * angle_y down in the image, rad) with an optional distance.
+ */
+struct LandingTarget {
+    static constexpr uint32_t ID = 149;
+    static constexpr uint8_t CRC_EXTRA = 200;
+    uint64_t time_usec{0};
+    float angle_x{0}, angle_y{0}, distance{0}, size_x{0}, size_y{0};
+    uint8_t target_num{0}, frame{0};
+    float x{0}, y{0}, z{0};                 // ext
+    float q[4]{1, 0, 0, 0};                 // ext
+    uint8_t type{0}, position_valid{0};     // ext
+    size_t encode(uint8_t* b) const {
+        Writer w(b);
+        w.u64(time_usec); w.f32(angle_x); w.f32(angle_y); w.f32(distance); w.f32(size_x); w.f32(size_y);
+        w.u8(target_num); w.u8(frame);
+        w.f32(x); w.f32(y); w.f32(z);
+        for (float f : q) w.f32(f);
+        w.u8(type); w.u8(position_valid);
+        return w.size();
+    }
+    static LandingTarget decode(const uint8_t* p) {
+        Reader r(p); LandingTarget m;
+        m.time_usec = r.u64(); m.angle_x = r.f32(); m.angle_y = r.f32(); m.distance = r.f32();
+        m.size_x = r.f32(); m.size_y = r.f32(); m.target_num = r.u8(); m.frame = r.u8();
+        m.x = r.f32(); m.y = r.f32(); m.z = r.f32();
+        for (float& f : m.q) f = r.f32();
+        m.type = r.u8(); m.position_valid = r.u8();
         return m;
     }
 };

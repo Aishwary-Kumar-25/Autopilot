@@ -196,6 +196,7 @@ void VehicleManager::update_navigation_inputs() {
     nav::GeoOrigin o;
     o.valid = _fusion->get_origin(o.lat_deg, o.lon_deg);
     _nav.set_origin(o);
+    if (_hal && _hal->get_time()) _nav.set_clock_ms(_hal->get_time()->millis());
     const drivers::GPSSensor* gps = _sensors->get_active_gps();
     const bool gps_alt = gps && gps->get_data().has_fix && gps->get_data().fix_type >= 3;
     _nav.update_home(_fusion->get_state(), gps_alt, gps_alt ? gps->get_data().altitude_msl_m : 0.0f, is_armed());

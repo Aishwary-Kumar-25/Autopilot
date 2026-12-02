@@ -200,7 +200,7 @@ bool Navigator::start(Task t, const fusion::VehicleState& st, const char** why) 
     } else {
         float n, e;
         stop_point(st, n, e);
-        begin_land(n, e, st);
+        start_landing(n, e, st);
     }
     return true;
 }
@@ -228,7 +228,7 @@ void Navigator::begin_rtl(const fusion::VehicleState& st) {
             post(SEV_NOTICE, "RTL: at home");
         } else {
             post(SEV_NOTICE, "RTL: at home, landing");
-            begin_land(_home_n, _home_e, st);
+            start_landing(_home_n, _home_e, st);
         }
         return;
     }
@@ -242,6 +242,13 @@ void Navigator::begin_rtl(const fusion::VehicleState& st) {
         set_position_sp(_home_n, _home_e, std::max(st.altitude_m, rtl_alt), NAN);
         post(SEV_NOTICE, "RTL: returning home (%.0f m)", static_cast<double>(dist));
     }
+}
+
+void Navigator::start_landing(float north, float east, const fusion::VehicleState& st) {
+    _land_plan_n = north;
+    _land_plan_e = east;
+    _vl_armed = _vl_used = _vl_far_told = _vl_wait_told = _vl_wait_started = _vl_gave_up = false;
+    begin_land(north, east, st);
 }
 
 void Navigator::begin_land(float north, float east, const fusion::VehicleState& st) {
@@ -258,6 +265,17 @@ void Navigator::begin_land(float north, float east, const fusion::VehicleState& 
     if (_cfg.ground_vehicle) {
         _phase = Phase::DONE;
         _on_ground = true;
+        return;
+    }
+    // Over the landing point: from now on the companion's spot may move it.
+    if (!_vl_armed) {
+        _vl_armed = true;
+        _vl_armed_ms = _now_ms;
+    }
+    if (wait_for_vision(st)) {
+        _phase = Phase::GOTO;
+        set_position_sp(north, east, st.altitude_m, NAN);
+        _sp.holding = true;
         return;
     }
     // Settle before descending: arriving at speed, the braking overshoot and the
@@ -280,6 +298,76 @@ void Navigator::begin_land(float north, float east, const fusion::VehicleState& 
     _sp.east = east;
     _sp.alt = st.altitude_m;
     _sp.descent_rate = land_rate(st);
+}
+
+// ---------------------------------------------------------------- vision safe landing
+
+bool Navigator::set_landing_target(const LandingTargetMeas& m, const fusion::VehicleState& st) {
+    float n, e;
+    if (!landing_target_to_local(m, st, st.altitude_m - _home_alt, n, e)) return false;
+    _lt_n = n;
+    _lt_e = e;
+    _lt_ms = _now_ms;
+    ++_lt_count;
+    return true;
+}
+
+float Navigator::vision_shift_m() const {
+    if (!vision_landing_active()) return 0.0f;
+    return std::hypot(_sp.north - _land_plan_n, _sp.east - _land_plan_e);
+}
+
+bool Navigator::wait_for_vision(const fusion::VehicleState& st) {
+    if (!_cfg.vland_enable || _cfg.ground_vehicle || _vl_used || _vl_gave_up || _cfg.vland_wait_s <= 0.0f) return false;
+    if (_lt_count == 0 || _now_ms - _lt_ms > COMPANION_RECENT_MS) return false;   // no companion: land as planned
+    if (st.altitude_m - _home_alt < _cfg.vland_lock_alt_m) return false;
+    if (!_vl_wait_started) {
+        _vl_wait_started = true;
+        _vl_wait_start_ms = _now_ms;
+    }
+    const uint32_t waited = _now_ms - _vl_wait_start_ms;
+    if (waited >= 1000 && !_vl_wait_told) {   // the companion usually answers within a frame or two
+        _vl_wait_told = true;
+        post(SEV_INFO, "Vision: looking for a landing spot");
+    }
+    if (waited < static_cast<uint32_t>(_cfg.vland_wait_s * 1000.0f)) return true;
+    _vl_gave_up = true;
+    post(SEV_WARNING, "Vision: no safe spot seen, landing as planned");
+    return false;
+}
+
+void Navigator::apply_vision(const fusion::VehicleState& st) {
+    if (!_cfg.vland_enable || _cfg.ground_vehicle || !landing() || !_vl_armed || !st.position_valid) return;
+    if (!landing_target_fresh()) return;
+    // Only spots the companion picked once the vehicle was over the planned point: one chosen
+    // on the way there was the nearest spot to somewhere else.
+    if (static_cast<int32_t>(_lt_ms - _vl_armed_ms) < 0) return;
+    if (_phase == Phase::DESCEND && st.altitude_m - _home_alt < _cfg.vland_lock_alt_m) return;   // frozen
+    const float off = std::hypot(_lt_n - _land_plan_n, _lt_e - _land_plan_e);
+    if (off > _cfg.vland_max_m) {
+        if (!_vl_far_told) {
+            _vl_far_told = true;
+            post(SEV_WARNING, "Vision: spot %.0f m from plan ignored", static_cast<double>(off));
+        }
+        return;
+    }
+    const float move = std::hypot(_lt_n - _sp.north, _lt_e - _sp.east);
+    if (_vl_used && move < 0.2f) return;   // same spot: no jitter
+    if (!_vl_used || std::hypot(_lt_n - _vl_told_n, _lt_e - _vl_told_e) > 2.0f) {
+        _vl_told_n = _lt_n;
+        _vl_told_e = _lt_e;
+        post(SEV_NOTICE, "Vision: landing spot %.1f m from plan", static_cast<double>(off));
+    }
+    _vl_used = true;
+    if (_phase == Phase::DESCEND) {
+        const float dv = std::hypot(_lt_n - st.position_ned.x, _lt_e - st.position_ned.y);
+        if (dv > _radius) {   // too far to slide over while descending: stop, fly over, settle, descend
+            begin_land(_lt_n, _lt_e, st);
+            return;
+        }
+    }
+    _sp.north = _lt_n;
+    _sp.east = _lt_e;
 }
 
 void Navigator::enter_item(uint16_t seq, const fusion::VehicleState& st) {
@@ -349,7 +437,7 @@ void Navigator::enter_item(uint16_t seq, const fusion::VehicleState& st) {
                 return;
             case CMD_NAV_LAND:
                 post(SEV_INFO, "Mission: land (item %u)", static_cast<unsigned>(seq));
-                begin_land(n, e, st);
+                start_landing(n, e, st);
                 return;
             case CMD_NAV_DELAY:
                 _phase = Phase::HOLD;
@@ -414,6 +502,8 @@ const NavSetpoint& Navigator::update(const fusion::VehicleState& st, bool landed
         }
     }
 
+    apply_vision(st);
+
     const float dn = _sp.north - st.position_ned.x, de = _sp.east - st.position_ned.y;
     _dist = std::sqrt(dn * dn + de * de);
     _bearing = std::atan2(de, dn);
@@ -464,7 +554,7 @@ const NavSetpoint& Navigator::update(const fusion::VehicleState& st, bool landed
                     post(SEV_NOTICE, "RTL: home");
                 } else {
                     post(SEV_NOTICE, "RTL: home, landing");
-                    begin_land(_home_n, _home_e, st);
+                    start_landing(_home_n, _home_e, st);
                 }
             }
             break;

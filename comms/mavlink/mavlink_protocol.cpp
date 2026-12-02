@@ -19,6 +19,8 @@ bool crc_extra_for(uint32_t msgid, uint8_t& crc_extra) {
         case ParamSet::ID:           crc_extra = ParamSet::CRC_EXTRA; return true;
         case GpsRawInt::ID:          crc_extra = GpsRawInt::CRC_EXTRA; return true;
         case Attitude::ID:           crc_extra = Attitude::CRC_EXTRA; return true;
+        case LocalPositionNed::ID:   crc_extra = LocalPositionNed::CRC_EXTRA; return true;
+        case LandingTarget::ID:      crc_extra = LandingTarget::CRC_EXTRA; return true;
         case GlobalPositionInt::ID:  crc_extra = GlobalPositionInt::CRC_EXTRA; return true;
         case ServoOutputRaw::ID:     crc_extra = ServoOutputRaw::CRC_EXTRA; return true;
         case MissionRequestList::ID: crc_extra = MissionRequestList::CRC_EXTRA; return true;
