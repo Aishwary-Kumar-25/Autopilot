@@ -148,7 +148,7 @@ if(BUILD_TESTS)
     add_test(NAME test_failsafe COMMAND test_failsafe)
 
     # Review fixes (darsh branch): vehicle safety, mixer, sensors/drivers, filters
-    foreach(t test_vehicle_safety test_mixer_saturation test_drivers test_filters_and_cal)
+    foreach(t test_vehicle_safety test_mixer_saturation test_drivers test_filters_and_cal test_priority)
         add_executable(${t} tests/${t}.cpp)
         target_link_libraries(${t} PRIVATE autopilot_core pthread)
         add_test(NAME ${t} COMMAND ${t})

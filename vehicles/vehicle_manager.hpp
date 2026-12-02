@@ -92,6 +92,16 @@ public:
     // Pub/Sub Topics for external subscribers (e.g. Telemetry, Loggers, GCS)
     system::Topic<fusion::VehicleState>& get_state_topic() { return _state_topic; }
     system::Topic<control::ControlDemands>& get_demands_topic() { return _demands_topic; }
+    /**
+     * Every topic of the flight stack with its priority tier and deadline. Both
+     * topics here are CRITICAL (the flight loop); other subsystems (GCS link,
+     * telemetry, loggers) can add theirs. Call topics().check(now) from a task
+     * other than the flight loop to detect a starved or stalled publisher.
+     */
+    system::TopicRegistry& topics() { return _topics; }
+
+    /** Deadline of the flight-loop topics: a few periods even at a 100 Hz loop. */
+    static constexpr uint32_t FLIGHT_TOPIC_DEADLINE_US = 20000;
 
 private:
     hal::HAL* _hal{nullptr};
@@ -105,8 +115,11 @@ private:
     bool _initialized{false};
 
     // Pub/Sub Message Topics
-    system::Topic<fusion::VehicleState> _state_topic;
-    system::Topic<control::ControlDemands> _demands_topic;
+    system::Topic<fusion::VehicleState> _state_topic{"vehicle_state", system::Priority::CRITICAL,
+                                                     FLIGHT_TOPIC_DEADLINE_US};
+    system::Topic<control::ControlDemands> _demands_topic{"control_demands", system::Priority::CRITICAL,
+                                                          FLIGHT_TOPIC_DEADLINE_US};
+    system::TopicRegistry _topics;
 
     // Subscriber handles
     typename system::Topic<fusion::VehicleState>::Subscriber _controller_state_sub;

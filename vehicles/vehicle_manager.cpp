@@ -10,6 +10,8 @@ VehicleManager::VehicleManager(hal::HAL* hal, VehicleType initial_type)
       _fusion(std::make_unique<fusion::SensorFusion>(_sensors.get())),
       _controller_state_sub(_state_topic.subscribe()),
       _mixer_demands_sub(_demands_topic.subscribe()) {
+    _topics.add(_state_topic);
+    _topics.add(_demands_topic);
     instantiate_vehicle(initial_type);
 }
 
@@ -161,7 +163,9 @@ void VehicleManager::step(float dt) {
     _fusion->update(dt);
 
     // 3. Publish fresh state to Pub/Sub middleware
-    _state_topic.publish(_fusion->get_state());
+    hal::Time* clock = _hal ? _hal->get_time() : nullptr;
+    const uint64_t now_us = clock ? clock->micros() : 0;
+    _state_topic.publish(_fusion->get_state(), now_us);
 
     // 4. Navigation inputs: estimator origin and home position
     update_navigation_inputs();
@@ -170,7 +174,7 @@ void VehicleManager::step(float dt) {
     if (_active_vehicle) {
         _active_vehicle->step(dt);
         // 6. Publish the demands actually sent to the mixer (telemetry / logging)
-        _demands_topic.publish(_active_vehicle->get_demands());
+        _demands_topic.publish(_active_vehicle->get_demands(), now_us);
     }
 }
 
