@@ -29,6 +29,8 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <array>
+#include <deque>
 #include <algorithm>
 #include "control/actuator_matrix_mixer.hpp"
 
@@ -40,6 +42,7 @@ public:
     // Airframe
     double mass = 1.2;
     V3 inertia{0.012, 0.012, 0.020};
+    double inertia_scale = 1.0;   // payload / airframe change: multiplies the inertia
     double arm = 0.127;           // m, centre to motor
     double max_thrust = 6.0;      // N per motor
     double kq = 0.016;            // yaw torque / thrust (m)
@@ -50,6 +53,10 @@ public:
     V3 wind;                      // NED, m/s (air moves at this velocity)
     double yaw_drag = 4e-4;       // N m per (rad/s)^2: frame + prop drag against a fast spin
     double max_rpm = 12000.0;     // RPM at full thrust (telemetry only)
+    // Command-to-motor latency (s): gyro filtering, loop and ESC protocol delay on a
+    // real flight controller (typically 5-20 ms). 0 = none (the default model).
+    // Gains that are too high only show up as oscillation with some latency.
+    double latency = 0.0;
 
     // Geometry: motor positions (FRD, m) and yaw reaction sign (+1 CCW prop).
     static constexpr int MAX_MOTORS = 16;
@@ -59,6 +66,8 @@ public:
 
     double thrust[MAX_MOTORS]{};
     bool on_ground = true;
+    std::deque<std::pair<double, std::array<double, MAX_MOTORS>>> _lat_q;   // latency buffer
+    double _clock = 0.0;
     double max_touchdown_speed = 0.0;
 
     QuadModel() {
@@ -128,7 +137,20 @@ public:
     }
 
     /** Advance by dt with motor commands in [0,1] (n_motors of them). */
-    void step(const double* cmd, double dt) {
+    void step(const double* cmd_in, double dt) {
+        const double* cmd = cmd_in;
+        std::array<double, MAX_MOTORS> delayed{};
+        if (latency > 0.0) {
+            std::array<double, MAX_MOTORS> c{};
+            for (int i = 0; i < n_motors; ++i) c[i] = cmd_in[i];
+            _lat_q.emplace_back(_clock, c);
+            while (_lat_q.size() > 1 && _lat_q[1].first <= _clock - latency + 1e-9) _lat_q.pop_front();
+            if (_lat_q.front().first <= _clock - latency + 1e-9) delayed = _lat_q.front().second;
+            cmd = delayed.data();
+        } else if (!_lat_q.empty()) {
+            _lat_q.clear();
+        }
+        _clock += dt;
         V3 torque;
         double total = 0;
         for (int i = 0; i < n_motors; ++i) {
@@ -175,9 +197,10 @@ public:
         }
 
         // Rotational dynamics: I w' = tau - w x (I w)
-        const V3 Iw(inertia.x * omega.x, inertia.y * omega.y, inertia.z * omega.z);
+        const V3 I = inertia * inertia_scale;
+        const V3 Iw(I.x * omega.x, I.y * omega.y, I.z * omega.z);
         const V3 rhs = torque - omega.cross(Iw);
-        omega = omega + V3(rhs.x / inertia.x, rhs.y / inertia.y, rhs.z / inertia.z) * dt;
+        omega = omega + V3(rhs.x / I.x, rhs.y / I.y, rhs.z / I.z) * dt;
 
         integrate_attitude(dt);
     }

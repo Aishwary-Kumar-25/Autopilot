@@ -51,6 +51,8 @@ set(CORE_SOURCES
     control/actuator_matrix_mixer.cpp
     control/motor_failure_detector.cpp
     control/gyro_filter.cpp
+
+    control/gain_adapter.cpp
     vehicles/vehicle_base.cpp
     vehicles/uav/uav_vehicle.cpp
     vehicles/ugv/ugv_vehicle.cpp
@@ -209,6 +211,11 @@ if(BUILD_TESTS)
     add_executable(test_mavlink tests/test_mavlink.cpp)
     target_link_libraries(test_mavlink PRIVATE autopilot_core pthread)
     add_test(NAME test_mavlink COMMAND test_mavlink)
+
+    # In-flight adaptive gain tuning (control/gain_adapter.hpp, ATUNE_* parameters)
+    add_executable(test_adaptive_tuning tests/test_adaptive_tuning.cpp)
+    target_link_libraries(test_adaptive_tuning PRIVATE autopilot_core pthread)
+    add_test(NAME test_adaptive_tuning COMMAND test_adaptive_tuning)
 
     # Saved settings (file + A/B flash storage, parameters) and MAVLink signing
     foreach(t test_storage test_signing)

@@ -1,0 +1,29 @@
+name: hexa_tune_motor_failure
+description: >
+  Adaptive tuning is on when a hexacopter loses a motor. The airframe changes under
+  the tuner, so it drops back to the saved gains for the rest of the flight (state 3),
+  and the re-allocated mixer keeps the hexa flying on five motors as before.
+vehicle: quad
+mode: alt_hold
+sitl_args: [--frame, 6]
+duration: 35
+vars:
+  fault_t: [14, 18]
+  motor: {choice: [1, 2, 3, 4, 5, 6]}
+setup:
+  - param ATUNE_ENABLE 1
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: 8, cmd: sticks 0.3 -0.2 0.2 0.5}
+  - {t: 9, cmd: sticks -0.3 0.2 -0.2 0.5}
+  - {t: 10, cmd: sticks 0 0 0 0.5}
+  - {t: "{fault_t}", cmd: "motor {motor} 0"}
+checks:
+  - {check: motor_failed, motor: "{motor}", by: "{fault_t} + 1"}
+  - {check: tune, key: state, min: 3, max: 3, from: "{fault_t} + 1.5", to: 35}
+  - {check: tune, key: roll, min: 1, max: 1, from: "{fault_t} + 1.5", to: 35}
+  - {check: alt_between, from: "{fault_t} + 3", to: 35, min: 1.5, max: 10}
+  - {check: max_tilt_below, deg: 30}

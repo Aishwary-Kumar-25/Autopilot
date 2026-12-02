@@ -629,3 +629,34 @@ Suhas's proposal. Full guide: [COMPASS.md](COMPASS.md).
   rover mission with a disturbed compass finished 1/20 → 20/20.
 - Tests: `tests/test_compass_monitor.cpp` (48 checks: unit + closed-loop SITL
   with the saved parameters and the pre-arm check).
+
+---
+
+# In-flight adaptive PID tuning (Amay's idea)
+
+Full guide: [ADAPTIVE_TUNING.md](ADAPTIVE_TUNING.md). Off by default
+(`ATUNE_ENABLE = 1` turns it on).
+
+- **`control/gain_adapter.hpp/.cpp`**: one control axis. Identifies the control
+  effectiveness `b` (body acceleration per unit demand) online from band-passed
+  demand vs rate, only from well-excited, well-fitting data; scales the saved PID
+  gains so the loop keeps its target bandwidth, slewed and bounded; detects
+  oscillation (large high-passed rate that keeps reversing).
+- **Multicopter** (`UAVVehicle`): roll / pitch / yaw rate loops and the climb-rate
+  loop (scaled with the learned hover throttle). `PID::set_gain_scale` applies the
+  result at run time, so the saved gains (`MC_*` parameters) never change. Every
+  flight starts on the saved gains; fallback to them on a motor failure or when
+  raised gains oscillate; a hot saved tune that oscillates is cut to 60 %. No
+  learning on the ground, in MANUAL, in a failsafe or with a saturated mixer. Yaw
+  can only come down.
+- **Parameters**: `ATUNE_ENABLE`, `ATUNE_RP_BW`, `ATUNE_Y_BW`, `ATUNE_Z_BW`,
+  `ATUNE_MIN`, `ATUNE_MAX`, `ATUNE_SAVE` (after landing: store the learned gains).
+- **Simulator**: `latency` and `inertia_scale` airframe knobs, `param` command,
+  `tune` telemetry, `tune` / `max_rate_below` checks, scenarios `quad_tune_hot`,
+  `quad_tune_soft`, `quad_tune_payload`, `hexa_tune_motor_failure`.
+- **Tests**: `tests/test_adaptive_tuning.cpp` (141 checks). Gains 3x too hot with
+  16 ms latency: rings at 29 deg/s and climbs away without tuning; scale 0.34 and
+  quiet with it. Gains 0.3x: raised 3.3x. Payload with inertia x1.6: raised 1.6x.
+- Found: a hexa motor failure exactly as the pilot releases a yaw manoeuvre trips
+  up the motor-failure detector (wrong motor 4/24, 8 hard touchdowns, tuning off).
+

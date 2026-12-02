@@ -1,0 +1,41 @@
+name: quad_tune_payload
+description: >
+  A payload is hooked on in a hover: mass 1.2 -> ~1.7 kg and the inertia grows by
+  ~60 %. The rate loops lose effectiveness and the climb loop thrust margin. The tuner
+  sees it and raises the rate gains about in proportion (and the climb-rate gain with
+  the learned hover throttle), keeping the loops at their designed bandwidth.
+vehicle: quad
+mode: alt_hold
+duration: 45
+vars:
+  mass: [1.6, 1.8]
+  inertia: [1.4, 1.8]
+setup:
+  - param ATUNE_ENABLE 1
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.8}
+  - {t: 5.0, cmd: sticks 0 0 0 0.5}
+  - {t: 8, cmd: sticks 0.3 -0.2 0.2 0.5}
+  - {t: 9, cmd: sticks -0.3 0.2 -0.2 0.5}
+  - {t: 10, cmd: sticks 0 0 0 0.5}
+  - {t: 13, cmd: "mass {mass}"}
+  - {t: 13, cmd: "inertia_scale {inertia}"}
+  - {t: 20, cmd: sticks 0.3 -0.2 0.3 0.5}
+  - {t: 21, cmd: sticks -0.3 0.2 -0.3 0.5}
+  - {t: 22, cmd: sticks 0.3 0.2 0.3 0.5}
+  - {t: 23, cmd: sticks -0.3 -0.2 -0.3 0.5}
+  - {t: 24, cmd: sticks 0 0 0 0.5}
+  - {t: 30, cmd: sticks 0.3 -0.2 0 0.5}
+  - {t: 31, cmd: sticks -0.3 0.2 0 0.5}
+  - {t: 32, cmd: sticks 0 0 0 0.5}
+checks:
+  - {check: tune, key: roll, min: 0.85, max: 1.2, from: 11, to: 13}   # before: about the saved gains
+  - {check: tune, key: roll, min: 1.25, max: 2.2, from: 35, to: 45}   # after: raised with the inertia
+  - {check: tune, key: pitch, min: 1.25, max: 2.2, from: 35, to: 45}
+  - {check: tune, key: climb, min: 1.15, from: 35, to: 45}
+  - {check: tune, key: state, min: 1, max: 2, from: 3, to: 45}
+  - {check: alt_between, from: 16, to: 45, min: 1.0, max: 8}
+  - {check: max_rate_below, deg_s: 90, from: 13, to: 45}
+  - {check: failsafe, action: NONE}

@@ -41,6 +41,9 @@ struct SimEnv {
     double quad_mass{0.0};         // 0 = model default
     double quad_max_thrust{0.0};   // 0 = model default
     double quad_max_rpm{0.0};      // 0 = model default (props: sets the vibration frequency)
+
+    double quad_inertia_scale{1.0};// payload / airframe change (multirotor)
+    double quad_latency{0.0};      // s, command-to-motor latency (multirotor)
     // Pilot sticks from the bridge (override joystick / --rc-neutral while active).
     bool sticks_active{false};
     float sticks[6]{0, 0, 0, 0, 0, 0};   // roll, pitch, yaw, throttle, forward, lateral
@@ -62,8 +65,6 @@ public:
     SimBridge(vehicles::VehicleManager& vm, SimWorld& world, SimEnv& env, Sensors sensors, SimBattery& battery)
         : _vm(vm), _world(world), _env(env), _s(std::move(sensors)), _bat(battery) {}
 
-    /** Parameter store for the "param NAME VALUE" command (optional). */
-    void set_params(comms::ParamStore* params) { _params = params; }
 
     /** Bind the command port (any_interface: accept clients from other machines / WSL host). */
     bool open(uint16_t port, double rate_hz, bool any_interface = false);
@@ -79,6 +80,9 @@ public:
 
     /** Apply wind / current / airframe overrides to the current physics body (also after a swap). */
     void apply_env();
+
+    /** Parameter store for the "param NAME [VALUE]" command (optional). */
+    void set_params(comms::ParamStore* params) { _params = params; }
 
     /** Run one command line now; returns false (with msg) if it was refused. */
     bool execute(const std::string& line, std::string& msg);

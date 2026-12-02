@@ -137,6 +137,11 @@ PASS  quad_hover                           2001 samples
 | `quad_vibration_notch` | quad | Motor vibration on the gyro (~70 Hz); RPM notch switched on in flight | vibration on the motors drops > 3x, notch tracks the ESC RPM, filter lag <= 30° |
 | `quad_gyro_lag_clamp` | quad | Gyro low-pass set to 1-6 Hz ("kill the vibration") | the lag budget raises the cut-off, lag <= 30°, flies doublets normally |
 
+| `quad_tune_hot` | quad | Rate gains 3x too hot, 16 ms latency, adaptive tuning on | gains backed off, no oscillation left, altitude held (rings and climbs away with tuning off) |
+| `quad_tune_soft` | quad | Rate gains 1/3 of needed, gusts, adaptive tuning on | gains raised 2x or more, the airframe's effectiveness identified |
+| `quad_tune_payload` | quad | Payload hooked on in a hover (mass and inertia up) | rate gains raised about with the inertia, climb gain with the hover throttle |
+| `hexa_tune_motor_failure` | hexa | Motor dies with adaptive tuning on | back to the saved gains, keeps flying on five |
+
 ### Writing a scenario
 
 A scenario is a YAML file in `ros2/autopilot_sim/scenarios/`. Times are
@@ -172,7 +177,9 @@ Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejecte
 (optional `direction: right|left`), `touchdown_speed_below`, and for missions
 `near` (`n`, `e`, `m`, window or `at`: horizontal distance from a point),
 `mission_state` (`state: ACTIVE|PAUSED|COMPLETE`, `by`), `mission_seq` (`min`,
-`by`) and `mode` (`name`, window). Each one is a short
+`by`) and `mode` (`name`, window), and for adaptive tuning `tune` (any
+`tune.<key>`, like `est`) and `max_rate_below` (`deg_s`, window: true roll /
+pitch rate, i.e. no oscillation). Each one is a short
 function in `autopilot_sim/scenario.py`, so adding a check is easy.
 
 **Stick meaning** (`sticks roll pitch yaw throttle [forward lateral]`, the same
@@ -302,6 +309,8 @@ simulated time t.
 | `gps_noise pos vel [alt]`, `baro_noise m` | sensor noise levels (m, m/s) |
 | `motor <n> <health>` | motor n (1-based): 0 = dead, 0.5 = damaged prop |
 | `wind n e d`, `current n e`, `mass kg`, `max_thrust N` | environment and airframe |
+| `inertia_scale k`, `latency s` | multirotor payload / airframe change (inertia x k), command-to-motor delay (0-0.1 s) |
+| `param NAME [value]` | read or set any firmware parameter (e.g. `param ATUNE_ENABLE 1`, `param MC_ROLLRATE_P 0.45`) |
 | `battery_used mAh` | drain the simulated battery |
 | `quit` | stop the SITL |
 

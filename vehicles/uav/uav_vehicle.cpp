@@ -12,6 +12,7 @@ UAVVehicle::UAVVehicle(hal::HAL* hal, uint8_t initial_rotors)
     _matrix_mixer = mixer.get();
     _mixer = std::move(mixer);
     setup_pids();
+    configure_tuning();
 }
 
 const char* UAVVehicle::get_type_name() const {
@@ -189,6 +190,12 @@ void UAVVehicle::on_arm() {
     _landed_timer_s = 0.0f;
     _last_throttle = 0.0f;
     _althold_thr_lp = 0.0f;
+    // Every flight starts on the saved gains; the tuner re-learns from there.
+    for (auto& a : _tune) a.reset();
+    _tune_z = 1.0f;
+    _tune_fallback = false;
+    _airborne_s = 0.0f;
+    apply_tune_scales();
     const auto& st = get_state();
     _fs_nav_active = false;
     _auto_disarm = false;
@@ -242,6 +249,10 @@ void UAVVehicle::run_attitude(float target_roll, float target_pitch, float targe
     // Angle error -> desired body rate (P only), rate error -> torque demand (PID)
     const float desired_roll_rate = _roll_angle_pid.update(target_roll, state.euler_rad.x, dt, integrate);
     const float desired_pitch_rate = _pitch_angle_pid.update(target_pitch, state.euler_rad.y, dt, integrate);
+    _rate_sp[0] = desired_roll_rate;
+    _rate_sp[1] = desired_pitch_rate;
+    _rate_sp[2] = target_yaw_rate;
+    _att_ran = true;
     _demands.roll = _roll_rate_pid.update(desired_roll_rate, rates.x, dt, integrate);
     _demands.pitch = _pitch_rate_pid.update(desired_pitch_rate, rates.y, dt, integrate);
     if (yaw_abandoned()) {
@@ -265,6 +276,7 @@ float UAVVehicle::tilt_compensate(float throttle) const {
 float UAVVehicle::run_climb_rate(float desired_climb_m_s, float dt, bool integrate) {
     const auto& state = get_state();
     const float delta = _velocity_z_pid.update(desired_climb_m_s, state.vertical_velocity_m_s, dt, integrate);
+    _alt_ctl_ran = true;
     const float thr = std::clamp(tilt_compensate(_hover_throttle + delta), 0.0f, 0.95f);
 
     // Hover throttle learning (slow, only in steady hover): lets the vz integrator
@@ -673,7 +685,10 @@ bool UAVVehicle::yaw_abandoned() const {
 }
 
 void UAVVehicle::step(float dt) {
+    _att_ran = false;
+    _alt_ctl_ran = false;
     VehicleBase::step(dt);
+    update_tuning(dt);
     if (_auto_disarm) {
         // A navigator landing (AUTO / RTL / LAND) touched down: stop the motors.
         _auto_disarm = false;
@@ -702,6 +717,9 @@ void UAVVehicle::declare_motor_failed(uint8_t channel, control::MotorFailureDete
     _motor_failure_ms = now_ms();
     _motor_fdi.reset();
 
+    // The airframe just changed under the tuner: back to the saved gains.
+    if (_tune_enabled && !_tune_fallback) tune_fallback("motor failure");
+
     // The yaw integrator was fighting the failure: start clean. Roll/pitch keep
     // theirs (the re-allocated mixer gives the same torque per unit demand).
     _yaw_rate_pid.reset();
@@ -725,6 +743,163 @@ void UAVVehicle::declare_motor_failed(uint8_t channel, control::MotorFailureDete
     } else {
         post_event(1 /* ALERT */, "Not enough thrust left: landing now");
     }
+}
+
+// ---------------------------------------------------------------- adaptive tuning
+
+void UAVVehicle::configure_tuning() {
+    const math::PID* rate[3] = {&_roll_rate_pid, &_pitch_rate_pid, &_yaw_rate_pid};
+    for (int i = 0; i < 3; ++i) {
+        control::GainAdapter::Config c = _tune[i].config();
+        c.target_bw = i < 2 ? _tune_cfg.rp_bw : _tune_cfg.yaw_bw;
+        c.min_scale = _tune_cfg.min_scale;
+        // Yaw may only come down (a hot yaw tune), never be raised above the saved gains:
+        // yaw authority comes from the same motors as roll / pitch / thrust and is the
+        // first thing given up in saturation or after a motor failure. Raising it took
+        // headroom from the motor-failure re-allocation in testing.
+        c.max_scale = i < 2 ? _tune_cfg.max_scale : 1.0f;
+        _tune[i].configure(c, rate[i]->config().kp);
+    }
+    _tune_z = 1.0f;
+    _tune_fallback = false;
+    apply_tune_scales();
+}
+
+void UAVVehicle::set_tune_config(const TuneConfig& c) {
+    _tune_cfg = c;
+    _tune_cfg.min_scale = std::clamp(c.min_scale, 0.1f, 1.0f);
+    _tune_cfg.max_scale = std::clamp(c.max_scale, 1.0f, 10.0f);
+    configure_tuning();
+}
+
+void UAVVehicle::set_adaptive_tuning(bool on) {
+    if (on == _tune_enabled) return;
+    _tune_enabled = on;
+    // Switching on or off mid-flight: start from the saved gains either way.
+    for (auto& a : _tune) a.reset();
+    _tune_z = 1.0f;
+    _tune_fallback = false;
+    apply_tune_scales();
+}
+
+UAVVehicle::TuneState UAVVehicle::tune_state() const {
+    if (!_tune_enabled) return TuneState::OFF;
+    if (_tune_fallback) return TuneState::FALLBACK;
+    for (const auto& a : _tune) {
+        if (a.converged()) return TuneState::TUNED;
+    }
+    return TuneState::LEARNING;
+}
+
+float UAVVehicle::tune_scale(UAVPid which) const {
+    switch (which) {
+        case UAVPid::ROLL_RATE: return _roll_rate_pid.gain_scale();
+        case UAVPid::PITCH_RATE: return _pitch_rate_pid.gain_scale();
+        case UAVPid::YAW_RATE: return _yaw_rate_pid.gain_scale();
+        case UAVPid::CLIMB_RATE: return _velocity_z_pid.gain_scale();
+        default: return 1.0f;
+    }
+}
+
+bool UAVVehicle::learned_gains_available() const {
+    if (!_tune_enabled || _tune_fallback) return false;
+    for (const auto& a : _tune) {
+        if (a.converged()) return true;
+    }
+    return false;
+}
+
+void UAVVehicle::clear_learned_tuning() {
+    for (auto& a : _tune) a.reset();
+    _tune_z = 1.0f;
+    _tune_fallback = false;
+    apply_tune_scales();
+}
+
+void UAVVehicle::apply_tune_scales() {
+    const bool on = _tune_enabled && !_tune_fallback;
+    _roll_rate_pid.set_gain_scale(on ? _tune[0].scale() : 1.0f);
+    _pitch_rate_pid.set_gain_scale(on ? _tune[1].scale() : 1.0f);
+    _yaw_rate_pid.set_gain_scale(on ? _tune[2].scale() : 1.0f);
+    _velocity_z_pid.set_gain_scale(on ? _tune_z : 1.0f);
+}
+
+void UAVVehicle::tune_fallback(const char* why) {
+    _tune_fallback = true;
+    for (auto& a : _tune) a.lock_to_saved();
+    _tune_z = 1.0f;
+    apply_tune_scales();
+    char t[51];
+    std::snprintf(t, sizeof(t), "Tune: %.24s, saved gains", why);
+    post_event(4 /* WARNING */, t);
+}
+
+void UAVVehicle::update_tuning(float dt) {
+    if (!_tune_enabled) {
+        apply_tune_scales();
+        return;
+    }
+    const bool flying = is_armed() && !_landed;
+    _airborne_s = flying ? _airborne_s + dt : 0.0f;
+    // Parameter writes change the saved gains: keep the adapters anchored to them.
+    _tune[0].set_saved_kp(_roll_rate_pid.config().kp);
+    _tune[1].set_saved_kp(_pitch_rate_pid.config().kp);
+    _tune[2].set_saved_kp(_yaw_rate_pid.config().kp);
+    if (_tune_fallback || !_att_ran) {
+        apply_tune_scales();
+        return;
+    }
+
+    // Learn only from clean, closed-loop, unsaturated flight.
+    bool saturated = false;
+    bool nominal = true;
+    if (_matrix_mixer) {
+        nominal = _matrix_mixer->allocation_status() == control::AllocationStatus::NOMINAL;
+        for (uint8_t i = 0; i < _rotor_count; ++i) {
+            const float o = _matrix_mixer->last_output(i);
+            if (o > 0.97f || o < 0.03f) saturated = true;
+        }
+    }
+    const bool failsafe = _failsafe.action() != control::FailsafeAction::NONE;
+    const bool learn = flying && _mode != UAVFlightMode::MANUAL && !failsafe && !saturated && nominal &&
+                       _airborne_s > 1.0f;
+
+    const auto& w = get_state().angular_velocity;
+    const float rate[3] = {w.x, w.y, w.z};
+    const float u[3] = {_demands.roll, _demands.pitch, _demands.yaw};
+    static const char* const AXIS[3] = {"roll", "pitch", "yaw"};
+    for (int i = 0; i < 3; ++i) {
+        const bool learn_i = learn && (i < 2 || !yaw_abandoned());
+        _tune[i].update(u[i], rate[i], _rate_sp[i], dt, learn_i);
+        if (_tune[i].take_oscillation_event() && flying) {
+            if (_tune[i].scale() > 1.05f) {
+                char why[40];
+                std::snprintf(why, sizeof(why), "%s oscillating", AXIS[i]);
+                tune_fallback(why);
+                return;
+            }
+            // Oscillating on gains at or below the saved ones: the saved tune is too hot.
+            _tune[i].cap_scale(0.6f * _tune[i].scale());
+            char t[51];
+            std::snprintf(t, sizeof(t), "Tune: %s oscillating, gains cut to %d%%", AXIS[i],
+                          static_cast<int>(_tune[i].scale() * 100.0f + 0.5f));
+            post_event(4 /* WARNING */, t);
+        }
+    }
+
+    // Climb-rate loop: its plant gain is g / hover throttle (vertical acceleration
+    // per unit of collective), and the hover throttle is learned in flight.
+    if (learn && _alt_ctl_ran && _airborne_s > 3.0f) {
+        const float kp = _velocity_z_pid.config().kp;
+        if (kp > 1e-6f) {
+            constexpr float G = 9.80665f;
+            const float tgt = std::clamp(_tune_cfg.z_bw * _hover_throttle / G / kp, _tune_cfg.min_scale,
+                                         _tune_cfg.max_scale);
+            const float step = 0.3f * dt * _tune_z;
+            _tune_z += std::clamp(tgt - _tune_z, -step, step);
+        }
+    }
+    apply_tune_scales();
 }
 
 } // namespace vehicles

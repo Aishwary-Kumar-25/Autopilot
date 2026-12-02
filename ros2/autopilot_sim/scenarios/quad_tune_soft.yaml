@@ -1,0 +1,39 @@
+name: quad_tune_soft
+description: >
+  Rate gains a third of what the airframe needs (a soft, sluggish tune) and a gusty
+  wind. Adaptive tuning raises the rate gains to the target bandwidth (bounded at
+  ATUNE_MAX x the saved gains) while the pilot flies.
+vehicle: quad
+mode: alt_hold
+duration: 40
+vars:
+  soft: [0.04, 0.06]           # saved roll / pitch rate P (default 0.15)
+  gust_n: [-5, 5]
+setup:
+  - "param MC_ROLLRATE_P {soft}"
+  - "param MC_PITCHRATE_P {soft}"
+  - param MC_ROLLRATE_I 0.03
+  - param MC_PITCHRATE_I 0.03
+  - param MC_ROLLRATE_D 0.0012
+  - param MC_PITCHRATE_D 0.0012
+  - param ATUNE_ENABLE 1
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.8}
+  - {t: 5.0, cmd: sticks 0 0 0 0.5}
+  - {t: 9, cmd: sticks 0.3 -0.2 0.2 0.5}
+  - {t: 10, cmd: sticks -0.3 0.2 -0.2 0.5}
+  - {t: 11, cmd: sticks 0.3 0.2 0 0.5}
+  - {t: 12, cmd: sticks -0.3 -0.2 0 0.5}
+  - {t: 13, cmd: sticks 0 0 0 0.5}
+  - {t: 25, cmd: "wind {gust_n} 3 0"}
+  - {t: 30, cmd: wind 0 0 0}
+checks:
+  - {check: tune, key: roll, min: 2.0, from: 20, to: 40}
+  - {check: tune, key: pitch, min: 2.0, from: 20, to: 40}
+  - {check: tune, key: state, min: 1, max: 2, from: 3, to: 40}
+  - {check: tune, key: b_roll, min: 150, max: 230, from: 20, to: 40}  # the airframe's real effectiveness
+  - {check: max_rate_below, deg_s: 60, from: 15, to: 40}
+  - {check: alt_between, from: 8, to: 40, min: 1.0, max: 8}
+  - {check: failsafe, action: NONE}

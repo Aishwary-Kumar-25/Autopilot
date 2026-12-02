@@ -344,6 +344,35 @@ def _c_value(tel, c):
     return not bad, ("%s stayed in %s" % (path, rng) if not bad
                      else "%s = %g at t=%.2f (allowed %s)" % (path, bad[0][1], bad[0][0], rng))
 
+def _c_tune(tel, c):
+    """An adaptive-tuning field (tune.<key>: state, roll, pitch, yaw, climb, b_roll, osc, ...)
+    within min..max: every sample in the window, or with any: at least once."""
+    key = c["key"]
+    w = _window(tel, c, default_to=c.get("by"))
+    lo, hi = float(c.get("min", -1e18)), float(c.get("max", 1e18))
+    vals = [(m["t"], float((m.get("tune") or {}).get(key, float("nan")))) for m in w]
+    if not vals:
+        return False, "no data in window"
+    ok_t = [t for t, v in vals if lo <= v <= hi]
+    rng = "%s..%s" % (c.get("min", "-"), c.get("max", "-"))
+    if c.get("any"):
+        return bool(ok_t), ("tune.%s in %s from t=%.2f" % (key, rng, ok_t[0]) if ok_t
+                            else "tune.%s never in %s (last %g)" % (key, rng, vals[-1][1]))
+    bad = [(t, v) for t, v in vals if not (lo <= v <= hi)]
+    return not bad, ("tune.%s stayed in %s (last %.3g)" % (key, rng, vals[-1][1]) if not bad
+                     else "tune.%s = %g at t=%.2f (allowed %s)" % (key, bad[0][1], bad[0][0], rng))
+
+
+def _c_max_rate_below(tel, c):
+    """True body rate (roll / pitch, deg/s) stays below deg_s over the window: no oscillation."""
+    lim = float(c["deg_s"])
+    w = _window(tel, c)
+    if not w:
+        return False, "no data in window"
+    worst = max(w, key=lambda m: max(abs(m["truth"]["omega"][0]), abs(m["truth"]["omega"][1])))
+    v = math.degrees(max(abs(worst["truth"]["omega"][0]), abs(worst["truth"]["omega"][1])))
+    return v < lim, "max roll/pitch rate %.1f deg/s at t=%.2f (limit %g)" % (v, worst["t"], lim)
+
 
 def _c_near(tel, c):
     """Horizontal distance (truth) from point n,e stays within m over the window,
@@ -442,6 +471,8 @@ CHECKS = {
     "est": _c_est,                               # key (est.<key>), min, max, from, to/by, [any]
     "value": _c_value,                           # key (dotted telemetry path), min, max, from, to/by, [any|mean]
     "near": _c_near,                             # n, e, m, from, to | at  (horizontal, truth, m)
+    "tune": _c_tune,                             # key (tune.<key>), min, max, from, to/by, [any]
+    "max_rate_below": _c_max_rate_below,         # deg_s, from, to   (true roll/pitch rate)
     "mission_state": _c_mission_state,           # state NOT_STARTED|ACTIVE|PAUSED|COMPLETE, [from], by
     "mission_seq": _c_mission_seq,               # min (0-based item), by
     "mode": _c_mode,                             # name (e.g. RTL, LAND), from, to/by

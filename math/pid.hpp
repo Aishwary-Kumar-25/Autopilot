@@ -38,6 +38,14 @@ public:
 
     const Config& config() const { return _config; }
 
+    /**
+     * Multiplier on kp, ki and kd at run time (1 = the configured gains). Lets an
+     * in-flight tuner (control/gain_adapter.hpp) adjust the loop while config()
+     * keeps the saved gains that a ground station reads and writes.
+     */
+    void set_gain_scale(float s) { _scale = (std::isfinite(s) && s > 0.0f) ? s : 1.0f; }
+    float gain_scale() const { return _scale; }
+
     void reset() {
         _integrator = 0.0f;
         _last_output = 0.0f;
@@ -60,7 +68,7 @@ public:
         float error = target - measurement;
 
         // Proportional term
-        float p_term = _config.kp * error;
+        float p_term = _config.kp * _scale * error;
 
         // Derivative on measurement: a step in the setpoint (stick flick, new
         // altitude target) must not produce a derivative kick.
@@ -82,7 +90,7 @@ public:
         _last_measurement = measurement;
         _has_run = true;
 
-        float d_term = _config.kd * derivative;
+        float d_term = _config.kd * _scale * derivative;
         float ff_term = _config.kff * target;
 
         // Integral with clamping + conditional anti-windup: don't integrate further
@@ -93,7 +101,7 @@ public:
                 const bool pushing_high = unsat >= _config.out_max && error > 0.0f;
                 const bool pushing_low = unsat <= _config.out_min && error < 0.0f;
                 if (!pushing_high && !pushing_low) {
-                    _integrator += _config.ki * error * dt;
+                    _integrator += _config.ki * _scale * error * dt;
                 }
             }
             _integrator = std::clamp(_integrator, -_config.imax, _config.imax);
@@ -111,6 +119,7 @@ public:
 
 private:
     Config _config;
+    float _scale{1.0f};
     float _integrator{0.0f};
     float _last_derivative{0.0f};
     float _last_error{0.0f};

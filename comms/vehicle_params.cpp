@@ -1,4 +1,5 @@
 #include "comms/vehicle_params.hpp"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -272,6 +273,37 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
     gyro_param("GYRO_XOVER_HZ", T::FLOAT, gf.crossover_hz, 1.0f, 100.0f, [](GF& c, float v) { c.crossover_hz = v; });
     gyro_param("GYRO_LAG_MAX", T::FLOAT, gf.max_lag_deg, 0.0f, 90.0f, [](GF& c, float v) { c.max_lag_deg = v; });
 
+    // ---- in-flight adaptive gain tuning (multicopter; vehicles/uav/uav_vehicle.hpp) ----
+    // ATUNE_ENABLE 1: the rate and climb loops adapt their gains around the saved MC_*
+    // gains in flight (bounded, fallback to the saved gains). ATUNE_SAVE 1 (disarmed,
+    // after a flight): write the gains the last flight ended with into the MC_* gains.
+    const UAVVehicle::TuneConfig tc = uav ? uav->tune_config() : UAVVehicle::TuneConfig{};
+    store.add("ATUNE_ENABLE", T::INT32, 0.0f, 0, 1, [m](float v) {
+        if (auto* u = active_uav(*m)) u->set_adaptive_tuning(v >= 0.5f);
+        return true;
+    });
+    auto tune_param = [&store, m](const char* name, float def, float lo, float hi, float UAVVehicle::TuneConfig::*field) {
+        store.add(name, T::FLOAT, def, lo, hi, [m, field](float v) {
+            if (auto* u = active_uav(*m)) {
+                if (u->is_armed()) return false;   // re-anchoring mid-flight would jump the gains
+                auto c = u->tune_config();
+                c.*field = v;
+                u->set_tune_config(c);
+            }
+            return true;
+        });
+    };
+    tune_param("ATUNE_RP_BW", tc.rp_bw, 5.0f, 100.0f, &UAVVehicle::TuneConfig::rp_bw);
+    tune_param("ATUNE_Y_BW", tc.yaw_bw, 1.0f, 40.0f, &UAVVehicle::TuneConfig::yaw_bw);
+    tune_param("ATUNE_Z_BW", tc.z_bw, 1.0f, 30.0f, &UAVVehicle::TuneConfig::z_bw);
+    tune_param("ATUNE_MIN", tc.min_scale, 0.1f, 1.0f, &UAVVehicle::TuneConfig::min_scale);
+    tune_param("ATUNE_MAX", tc.max_scale, 1.0f, 10.0f, &UAVVehicle::TuneConfig::max_scale);
+    const int save_idx = store.add("ATUNE_SAVE", T::INT32, 0.0f, 0, 1, [m](float v) {
+        // A request, acted on by sync_learned_params() once disarmed.
+        return v < 0.5f || !m->is_armed();
+    });
+    if (save_idx >= 0) store.set_persistent(static_cast<size_t>(save_idx), false);
+
     // ---- attitude estimation (shared by every vehicle; drag model is multicopter-only) ----
     fusion::SensorFusion* f = vm.get_fusion();
     using SF = fusion::SensorFusion;
@@ -323,8 +355,33 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
     }
 }
 
+namespace {
+/** ATUNE_SAVE: saved gains x the scales the last flight ended with -> MC_* parameters. */
+void save_tuned_gains(ParamStore& store, vehicles::VehicleManager& vm) {
+    const int req = store.find("ATUNE_SAVE");
+    if (req < 0 || store.value(static_cast<size_t>(req)) < 0.5f) return;
+    store.set(static_cast<size_t>(req), 0.0f);   // one-shot
+    UAVVehicle* u = active_uav(vm);
+    if (!u || !u->learned_gains_available()) {
+        if (u) u->notify("Tune: nothing learned to save");
+        return;
+    }
+    for (const PidParam& p : PID_PARAMS) {
+        const float s = u->tune_scale(p.loop);
+        if (std::fabs(s - 1.0f) < 1e-3f) continue;
+        const int i = store.find(p.name);
+        if (i < 0) continue;
+        const float v = std::clamp(store.value(static_cast<size_t>(i)) * s, 0.0f, p.max);
+        store.set(static_cast<size_t>(i), v);
+    }
+    u->clear_learned_tuning();
+    u->notify("Tune: learned gains saved");
+}
+} // namespace
+
 void sync_learned_params(ParamStore& store, vehicles::VehicleManager& vm) {
     if (vm.is_armed()) return;   // settings are only committed while disarmed anyway
+    save_tuned_gains(store, vm);
     const auto* f = vm.get_fusion();
     if (!f) return;
     const int i = store.find("EKF_DRAG_MCOEF");

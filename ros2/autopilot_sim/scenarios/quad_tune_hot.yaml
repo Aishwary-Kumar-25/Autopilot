@@ -1,0 +1,40 @@
+name: quad_tune_hot
+description: >
+  Rate gains three times too hot on an airframe with 16 ms of command latency. Without
+  adaptive tuning the quad rings at about 30 deg/s from takeoff and climbs away in ALT_HOLD.
+  With ATUNE_ENABLE=1 the tuner identifies the airframe, backs the gains off and the
+  oscillation stops, while the saved gains stay as they were.
+vehicle: quad
+mode: alt_hold
+duration: 40
+vars:
+  hot_p: [0.40, 0.50]          # saved roll / pitch rate P (default 0.15)
+  latency: [0.014, 0.018]
+setup:
+  - "latency {latency}"
+  - "param MC_ROLLRATE_P {hot_p}"
+  - "param MC_PITCHRATE_P {hot_p}"
+  - param MC_ROLLRATE_I 0.3
+  - param MC_PITCHRATE_I 0.3
+  - param MC_ROLLRATE_D 0.012
+  - param MC_PITCHRATE_D 0.012
+  - param ATUNE_ENABLE 1
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.8}
+  - {t: 5.0, cmd: sticks 0 0 0 0.5}
+  - {t: 12, cmd: sticks 0.3 -0.2 0 0.5}
+  - {t: 13, cmd: sticks -0.3 0.2 0 0.5}
+  - {t: 14, cmd: sticks 0 0 0 0.5}
+  - {t: 20, cmd: sticks 0.3 0.2 0 0.5}
+  - {t: 21, cmd: sticks -0.3 -0.2 0 0.5}
+  - {t: 22, cmd: sticks 0 0 0 0.5}
+checks:
+  - {check: tune, key: roll, max: 0.7, from: 18, to: 40}       # gains backed off (scale on the saved gains)
+  - {check: tune, key: pitch, max: 0.7, from: 18, to: 40}
+  - {check: tune, key: state, min: 1, max: 2, from: 3, to: 40} # learning / tuned, never fallback
+  - {check: max_rate_below, deg_s: 10, from: 25, to: 40}        # no oscillation left in the hover
+  - {check: alt_between, from: 10, to: 40, min: 1.0, max: 8}
+  - {check: failsafe, action: NONE}
+  - {check: max_tilt_below, deg: 35}

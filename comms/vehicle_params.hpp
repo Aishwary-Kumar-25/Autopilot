@@ -19,8 +19,10 @@ void register_vehicle_params(ParamStore& store, vehicles::VehicleManager& vm);
 /**
  * Copy values the flight code learned in flight into their parameters, so they are
  * saved and used from the next boot: the rotor-drag coefficient that the fusion
- * calibrates in the air (EKF_DRAG_MCOEF, when it moved by more than 2 %) and compass
- * offsets corrected in flight (COMPASS_OFS_*, COMPASS2_OFS_*). Only while disarmed. Call it from the main loop now and then (e.g. 1 Hz).
+ * calibrates in the air (EKF_DRAG_MCOEF, when it moved by more than 2 %), compass
+ * offsets corrected in flight (COMPASS_OFS_*, COMPASS2_OFS_*) and, on request
+ * (ATUNE_SAVE = 1), the gains the in-flight tuner ended the last flight with. Only
+ * while disarmed. Call it from the main loop now and then (e.g. 1 Hz).
  */
 void sync_learned_params(ParamStore& store, vehicles::VehicleManager& vm);
 

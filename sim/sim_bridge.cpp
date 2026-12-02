@@ -143,6 +143,9 @@ void SimBridge::apply_env() {
             for (auto& imu : _s.imu)
                 if (imu) imu->vibration_ref_rpm = 0.7 * _env.quad_max_rpm;   // hover ~49 % thrust
         }
+
+        quad->inertia_scale = _env.quad_inertia_scale;
+        quad->latency = _env.quad_latency;
         for (int i = 0; i < QuadModel::MAX_MOTORS; ++i) quad->motor_health[i] = _env.motor_health[i];
     }
     if (auto* boat = _world.as<BoatModel>()) boat->current = _env.current;
@@ -438,17 +441,6 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         if (in >> a) _s.gps->alt_noise = a;
         return true;
     }
-    if (cmd == "param") {
-        std::string name;
-        double v = 0.0;
-        if (!(in >> name >> v)) { msg = "usage: param NAME VALUE"; return false; }
-        if (!_params) { msg = "no parameter store"; return false; }
-        const auto r = _params->set(name.c_str(), static_cast<float>(v));
-        if (r == comms::ParamStore::SetResult::NOT_FOUND) { msg = "unknown parameter " + name; return false; }
-        if (r == comms::ParamStore::SetResult::OUT_OF_RANGE) { msg = name + " out of range"; return false; }
-        if (r == comms::ParamStore::SetResult::REJECTED) { msg = name + " refused now"; return false; }
-        return true;
-    }
     if (cmd == "max_rpm") {
         if (!(in >> _env.quad_max_rpm) || _env.quad_max_rpm < 0) { msg = "usage: max_rpm RPM (at full thrust)"; return false; }
         apply_env();
@@ -499,6 +491,37 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
     }
     if (cmd == "mass") { if (!(in >> _env.quad_mass)) { msg = "usage: mass kg"; return false; } apply_env(); return true; }
     if (cmd == "max_thrust") { if (!(in >> _env.quad_max_thrust)) { msg = "usage: max_thrust N"; return false; } apply_env(); return true; }
+    if (cmd == "inertia_scale") {
+        double k = 0;
+        if (!(in >> k) || k < 0.2 || k > 5.0) { msg = "usage: inertia_scale k (0.2..5)"; return false; }
+        _env.quad_inertia_scale = k;
+        apply_env();
+        return true;
+    }
+    if (cmd == "latency") {
+        double l = 0;
+        if (!(in >> l) || l < 0.0 || l > 0.1) { msg = "usage: latency seconds (0..0.1)"; return false; }
+        _env.quad_latency = l;
+        apply_env();
+        return true;
+    }
+    if (cmd == "param") {
+        std::string name;
+        if (!(in >> name)) { msg = "usage: param NAME [value]"; return false; }
+        if (!_params) { msg = "no parameter store"; return false; }
+        const int i = _params->find(name.c_str());
+        if (i < 0) { msg = "no parameter " + name; return false; }
+        float v = 0.0f;
+        if (in >> v) {
+            const auto r = _params->set(static_cast<size_t>(i), v);
+            if (r == comms::ParamStore::SetResult::OUT_OF_RANGE) { msg = name + " out of range"; return false; }
+            if (r != comms::ParamStore::SetResult::OK) { msg = name + " refused"; return false; }
+        }
+        char b[64];
+        std::snprintf(b, sizeof(b), "%s = %g", name.c_str(), _params->value(static_cast<size_t>(i)));
+        msg = b;
+        return true;
+    }
     if (cmd == "battery_used") {
         if (!(in >> _bat.used_mah)) { msg = "usage: battery_used mAh"; return false; }
         return true;
@@ -538,6 +561,13 @@ std::string SimBridge::active_faults() const {
         }
     }
     if (_env.rc_lost) add("rc:lost");
+    // Airframe changes (not faults of the firmware's sensors, but labels a dataset needs).
+    if (_env.quad_inertia_scale != 1.0) {
+        char b[32];
+        std::snprintf(b, sizeof(b), "airframe:inertia_x%.2f", _env.quad_inertia_scale);
+        add(b);
+    }
+    if (_env.quad_latency > 0.0) add("airframe:latency");
     return out;
 }
 
@@ -732,6 +762,25 @@ void SimBridge::send_telemetry() {
     j.key("critical_worst_gap_ms"); j.num(_vm.topics().tier(system::Priority::CRITICAL).worst_age_us * 1e-3);
     j.end_obj();
     j.key("motor_failed"); j.num(uav ? uav->last_failed_motor() + 1 : 0);   // 1-based, 0 = none
+    if (uav) {
+        // In-flight adaptive tuning: state 0 off, 1 learning, 2 tuned, 3 fallback (saved gains);
+        // gain multipliers on the saved gains; identified effectiveness; oscillation RMS.
+        using vehicles::UAVPid;
+        j.key("tune");
+        j.begin_obj();
+        j.key("state"); j.num(static_cast<int>(uav->tune_state()));
+        j.key("roll"); j.num(uav->tune_scale(UAVPid::ROLL_RATE));
+        j.key("pitch"); j.num(uav->tune_scale(UAVPid::PITCH_RATE));
+        j.key("yaw"); j.num(uav->tune_scale(UAVPid::YAW_RATE));
+        j.key("climb"); j.num(uav->tune_scale(UAVPid::CLIMB_RATE));
+        j.key("b_roll"); j.num(uav->tune_axis(0).effectiveness());
+        j.key("b_pitch"); j.num(uav->tune_axis(1).effectiveness());
+        j.key("b_yaw"); j.num(uav->tune_axis(2).effectiveness());
+        float osc = 0.0f;
+        for (int i = 0; i < 3; ++i) osc = std::max(osc, uav->tune_axis(i).oscillation_rms());
+        j.key("osc"); j.num(osc);
+        j.end_obj();
+    }
     if (veh) {
         const auto& fs = veh->get_failsafe();
         static const char* names[] = {"NONE", "LAND", "TERMINATE"};

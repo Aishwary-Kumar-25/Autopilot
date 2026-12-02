@@ -5,6 +5,7 @@
 #include "math/pid.hpp"
 #include "control/gyro_filter.hpp"
 #include "control/motor_failure_detector.hpp"
+#include "control/gain_adapter.hpp"
 #include <algorithm>
 
 namespace autopilot {
@@ -128,6 +129,55 @@ public:
         }
     }
 
+    // ---- In-flight adaptive gain tuning (control/gain_adapter.hpp) ----
+    /**
+     * When on, the rate loops (roll, pitch, yaw) and the climb-rate loop adjust
+     * their gains in flight around the saved ones (the MC_*RATE_* / MC_CLIMB_*
+     * parameters, which are never changed by it):
+     *  - rate axes: the control effectiveness (body acceleration per unit demand)
+     *    is identified from the flight itself and the gains scaled so each loop
+     *    keeps its target bandwidth (ATUNE_RP_BW, ATUNE_Y_BW);
+     *  - climb rate: scaled with the learned hover throttle (thrust-to-weight)
+     *    to keep ATUNE_Z_BW;
+     *  - every scale is slewed and bounded to [ATUNE_MIN, ATUNE_MAX] x saved;
+     *    yaw only ever comes down (see configure_tuning()).
+     * Each arm starts again from the saved gains. Fallback to the saved gains
+     * for the rest of the flight on a motor failure, or when an axis oscillates
+     * after its gains were raised; an axis that oscillates on gains at or below
+     * the saved ones is backed off instead (it was tuned too hot).
+     * No learning on the ground, in MANUAL, during a failsafe, with a saturated
+     * mixer or after a lost motor.
+     */
+    enum class TuneState : uint8_t { OFF = 0, LEARNING = 1, TUNED = 2, FALLBACK = 3 };
+    struct TuneConfig {
+        // Defaults: what the default gains give on the reference 450-class quad
+        // (identified effectiveness ~190 rad/s^2 roll / pitch, ~20 yaw per unit demand).
+        float rp_bw{28.0f};      // rad/s roll / pitch rate-loop bandwidth target
+        float yaw_bw{4.0f};      // rad/s yaw rate loop
+        float z_bw{6.0f};        // rad/s climb-rate loop (kp * g / hover throttle; 0.3 at 49 %)
+        float min_scale{0.25f};
+        float max_scale{4.0f};
+    };
+    void set_adaptive_tuning(bool on);
+    bool adaptive_tuning() const { return _tune_enabled; }
+    void set_tune_config(const TuneConfig& c);
+    const TuneConfig& tune_config() const { return _tune_cfg; }
+    TuneState tune_state() const;
+    /** Current gain multiplier of a loop (1 = saved gains). */
+    float tune_scale(UAVPid which) const;
+    /** Rate axis adapter (0 roll, 1 pitch, 2 yaw), for telemetry and tests. */
+    const control::GainAdapter& tune_axis(int i) const { return _tune[std::clamp(i, 0, 2)]; }
+    /**
+     * Gains the tuner ended the last flight with (saved x scale), for writing
+     * back to the parameters (ATUNE_SAVE). False if there is nothing worth
+     * keeping: tuning off, a fallback, or no axis learned anything.
+     */
+    bool learned_gains_available() const;
+    /** Forget what the tuner learned (after it was saved): back to scale 1. */
+    void clear_learned_tuning();
+    /** Send a text to the ground station (STATUSTEXT, INFO). */
+    void notify(const char* text) { post_event(6 /* INFO */, text); }
+
     // Tunables (exposed for the simulator / parameter system)
     static constexpr float MAX_ANGLE_RAD = 30.0f * 0.0174532925f;
     static constexpr float MAX_YAW_RATE = 3.0f;      // rad/s
@@ -203,6 +253,21 @@ private:
     bool _failsafe_rtl{true};
     bool _fs_nav_active{false};                // a failsafe is flying the navigator's RTL
     bool _auto_disarm{false};                  // a navigator landing finished: disarm after this step
+
+    // Adaptive tuning
+    bool _tune_enabled{false};
+    TuneConfig _tune_cfg;
+    control::GainAdapter _tune[3];   // roll, pitch, yaw rate
+    float _tune_z{1.0f};             // climb-rate loop scale
+    bool _tune_fallback{false};
+    bool _att_ran{false};            // run_attitude() ran this step (rate loops active)
+    bool _alt_ctl_ran{false};        // the climb-rate loop ran this step
+    float _rate_sp[3]{0, 0, 0};      // rate setpoints of the last run_attitude()
+    float _airborne_s{0.0f};
+    void configure_tuning();
+    void update_tuning(float dt);
+    void tune_fallback(const char* why);
+    void apply_tune_scales();
 
     void setup_pids();
     void reset_pids();
