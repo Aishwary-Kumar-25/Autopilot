@@ -397,9 +397,15 @@ Fixed in this commit, each with a regression test in `tests/test_sim_found_bugs.
    multipath). A spoofer that drags the solution slowly is caught by 7 below.
 6. **Baro loss left ALT_HOLD open loop.** While the baro works, the estimator
    now learns the offset between GPS altitude and its own height; when the baro
-   fails, GPS altitude takes over (slower filter, GPS height is noisier; the
-   sim GPS now has realistic height noise and wander). 30 s without a baro:
-   altitude held within ±0.8 m. Randomized `quad_baro_failure`: 10/10 (was 3/10).
+   fails, GPS takes over as the height reference (the sim GPS has realistic
+   height noise and a slow wander of about 0.8 m). GPS vertical velocity
+   (Doppler, accurate, no wander) is fused firmly into the vertical speed and
+   accelerometer bias, and GPS altitude only pulls the height slowly (20 s), so
+   its wander and jumps do not drag ALT_HOLD up or down. Randomized
+   `quad_baro_failure`: worst height error 1.2 m, 200/200 (with GPS altitude
+   alone it was 2.6 m and about 1 run in 20 left the 2-7 m band). A 3 m GPS
+   altitude jump with the baro dead now moves the quad 0.5 m; before, it
+   dropped it to the ground.
 
 7. **A slow spoofer tilted the estimate by about 4° and pushed the quad the
    wrong way** (`quad_gps_drag`). Dragging the GPS solution at 0.5-1 m/s²

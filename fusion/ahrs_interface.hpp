@@ -165,7 +165,11 @@ public:
     // GPS altitude as the backup height reference
     static constexpr float GPS_ALT_REF_TAU_S = 10.0f;    // offset learning while the baro works
     static constexpr float ALT_WZ_BARO = 2.5f;           // altitude filter natural frequency (rad/s)
-    static constexpr float ALT_WZ_GPS = 0.8f;
+    static constexpr float ALT_WZ_GPS = 0.8f;            // GPS altitude only (no vertical velocity)
+    static constexpr float GPS_VZ_GAIN = 2.0f;           // 1/s, GPS vertical velocity -> velocity
+    static constexpr float GPS_VZ_BIAS_GAIN = 1.0f;      // 1/s^2, GPS vertical velocity -> accel bias
+    static constexpr float GPS_ALT_GAIN = 0.05f;         // 1/s, GPS altitude -> altitude (20 s)
+    static constexpr float GPS_VZ_GATE = 3.0f;           // m/s, ignore GPS vertical velocity beyond this
 
     enum class TiltAiding : uint8_t { ACCEL = 0, DRAG = 1, GPS = 2 };
 

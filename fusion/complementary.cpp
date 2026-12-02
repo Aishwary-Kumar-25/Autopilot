@@ -41,5 +41,17 @@ void AltitudeEstimator::correct(float measured_alt_m, float dt) {
     _accel_bias -= _k3 * error * dt;
 }
 
+void AltitudeEstimator::correct_velocity(float measured_vz_up_m_s, float dt, float k_vel, float k_bias) {
+    if (dt <= 1e-6f) return;
+    const float error = measured_vz_up_m_s - _vel_z_m_s;
+    _vel_z_m_s += k_vel * error * dt;
+    _accel_bias -= k_bias * error * dt;
+}
+
+void AltitudeEstimator::correct_altitude_only(float measured_alt_m, float dt, float k_alt) {
+    if (dt <= 1e-6f) return;
+    _alt_m += k_alt * (measured_alt_m - _alt_m) * dt;
+}
+
 } // namespace fusion
 } // namespace autopilot

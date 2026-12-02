@@ -26,6 +26,20 @@ public:
      */
     void correct(float measured_alt_m, float dt);
 
+    /**
+     * @brief Correct step with a vertical velocity measurement (upward positive), e.g. GPS
+     *        Doppler velocity. Corrects velocity and the accelerometer bias, not altitude.
+     * @param k_vel  velocity gain (1/s)
+     * @param k_bias accelerometer bias gain (1/s^2)
+     */
+    void correct_velocity(float measured_vz_up_m_s, float dt, float k_vel, float k_bias);
+
+    /**
+     * @brief Weak altitude-only correction (gain k_alt, 1/s): pulls altitude towards a
+     *        noisy, wandering reference without disturbing velocity or bias.
+     */
+    void correct_altitude_only(float measured_alt_m, float dt, float k_alt);
+
     float get_altitude() const { return _alt_m; }
     float get_vertical_velocity() const { return _vel_z_m_s; }
     float get_accel_bias() const { return _accel_bias; }

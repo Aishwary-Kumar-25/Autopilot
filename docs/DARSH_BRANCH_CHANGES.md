@@ -492,7 +492,10 @@ There is no flight hardware yet, so testing moved into simulation. Full guide:
 - **GPS altitude backs up the baro**: the GPS-to-baro offset is learned in
   flight; on baro loss GPS altitude is the height reference (`alt_source` 1), so
   ALT_HOLD keeps holding (±0.8 m over 30 s in SITL). Scenario
-  `quad_baro_failure` 10/10 randomized, was 3/10.
+  `quad_baro_failure` 10/10 randomized, was 3/10. Later: GPS vertical velocity
+  is fused firmly and GPS altitude only slowly (20 s), so GPS height wander no
+  longer makes ALT_HOLD overshoot: 200/200 randomized, worst error 1.2 m (was
+  2.6 m and 1 run in 20 out of the 2-7 m band).
 - Tests: `tests/test_gps_consistency.cpp`; scenarios `quad_gps_spoof` (no longer
   a known issue) and `quad_baro_failure` check both, and `quad_hover`,
   `quad_wind_gust`, `quad_motor_failure` check for false GPS alarms.

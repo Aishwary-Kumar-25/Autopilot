@@ -143,6 +143,28 @@ int main() {
         CHECK(!r.quad.on_ground);
     }
     {
+        // Baro dead, then the GPS altitude jumps 3 m (multipath, a new satellite set).
+        // GPS vertical velocity does not jump, so the height estimate must only drift
+        // slowly towards the new GPS altitude instead of dragging the quad down with it.
+        Rig r(true);
+        climb_and_hold(r);
+        r.run(10.0);
+        r.baro->set_fault(sim::Fault::DROPOUT);
+        r.run(3.0);
+        const double alt0 = r.quad.altitude();
+        r.gps->pos_offset = sim::V3(0, 0, -3.0);   // NED: GPS now reads 3 m higher
+        double lo = 1e9;
+        for (int i = 0; i < 250 * 5; ++i) {       // 5 s
+            r.step();
+            lo = std::fmin(lo, r.quad.altitude());
+        }
+        const auto& st = r.vm->get_latest_state();
+        std::printf("  baro dead, GPS altitude jumps +3 m: alt %.2f m -> low %.2f m after 5 s, source %d\n", alt0, lo,
+                    st.alt_source);
+        CHECK(st.alt_source == 1);
+        CHECK(lo > alt0 - 1.2);
+    }
+    {
         // Baro and GPS both lost: no height reference left, the open-loop fallback.
         Rig r(true);
         climb_and_hold(r);

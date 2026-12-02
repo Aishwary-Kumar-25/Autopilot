@@ -644,10 +644,26 @@ void SensorFusion::update_altitude(float dt) {
             }
         }
     } else if (_gps_alt_ref_set && gps_usable() && !_state.gps_rejected) {
-        // Baro lost: GPS altitude is the height reference. Slower filter (GPS height is
-        // noisier); the accelerometer carries the short term.
-        set_wz(ALT_WZ_GPS);
-        _alt_estimator.correct(gps_alt_msl - _gps_alt_offset, dt);
+        // Baro lost: GPS altitude is the height reference. GPS height is noisy and wanders
+        // by metres over tens of seconds, but GPS (Doppler) vertical velocity is accurate
+        // and does not wander. So when the receiver gives a sane vertical velocity, fuse
+        // that firmly (velocity and accelerometer bias) and let GPS altitude only bound the
+        // long-term drift, with a slow altitude-only pull. Feeding GPS altitude through
+        // the full 3rd-order filter instead let its wander and noise into the vertical
+        // speed and accel bias, and ALT_HOLD chased it: up to 2.5 m height errors.
+        const auto& d = _sensors->get_active_gps()->get_data();
+        const float gps_vz_up = -d.velocity_ned.z;
+        const bool vz_ok = d.has_velocity_ned && std::isfinite(gps_vz_up) &&
+                           std::fabs(gps_vz_up - _alt_estimator.get_vertical_velocity()) < GPS_VZ_GATE;
+        if (vz_ok) {
+            _alt_estimator.correct_velocity(gps_vz_up, dt, GPS_VZ_GAIN, GPS_VZ_BIAS_GAIN);
+            _alt_estimator.correct_altitude_only(gps_alt_msl - _gps_alt_offset, dt, GPS_ALT_GAIN);
+        } else {
+            // No usable GPS vertical velocity: GPS altitude through a slow filter; the
+            // accelerometer carries the short term.
+            set_wz(ALT_WZ_GPS);
+            _alt_estimator.correct(gps_alt_msl - _gps_alt_offset, dt);
+        }
         _state.altitude_valid = true;
         _state.alt_source = 1;
     } else {
