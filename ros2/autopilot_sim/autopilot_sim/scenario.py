@@ -22,6 +22,12 @@ A scenario is a YAML (or JSON) file:
       - {check: alt_between, from: "{fault_t}", to: 40, min: 2, max: 12}
     known_issue: optional text - the scenario shows a firmware weakness that is not
                  fixed yet; it is reported as XFAIL (XPASS once fixed) and doesn't fail the suite
+    world:                           # obstacles on the ground (the quad physics lands on them)
+      obstacles:
+        - {box: [15, 0, 4.5, 1.8, 1.5]}        # n e size_n size_e height (a car)
+        - {cyl: [12, -4, 0.4, 6], at: 20}      # n e radius height, appears at t = 20 s
+    companion: vision_landing        # run the vision safe-landing companion computer
+                                     # (safe_landing.py) against autopilot_sitl --companion
 
 Every check is evaluated on the recorded telemetry; see CHECKS below for the list.
 """
@@ -53,6 +59,7 @@ def load(path):
     scn.setdefault("setup", [])
     scn.setdefault("vars", {})
     scn.setdefault("sitl_args", [])
+    scn.setdefault("world", {})
     scn["_path"] = path
     return scn
 
@@ -115,6 +122,16 @@ def instantiate(scn, var_values):
         for k, v in list(c.items()):
             c[k] = _evaluate_expr(v)
     s["duration"] = float(_evaluate_expr(s["duration"]))
+    obstacles = []
+    for o in (s.get("world") or {}).get("obstacles", []) or []:
+        o = substitute(dict(o), var_values)
+        for k in ("box", "cyl", "cylinder"):
+            if k in o:
+                o[k] = [float(_evaluate_expr(v)) for v in o[k]]
+        if "at" in o:
+            o["at"] = float(_evaluate_expr(o["at"]))
+        obstacles.append(o)
+    s["world"] = {"obstacles": obstacles}
     s["vars_resolved"] = var_values
     return s
 
@@ -472,6 +489,57 @@ def _c_compass(tel, c):
     return not bad, ("%s.%s stayed in %s (last %.4g)" % (name, key, rng, vals[-1][1]) if not bad
                      else "%s.%s = %.4g at t=%.2f (allowed %s)" % (name, key, bad[0][1], bad[0][0], rng))
 
+def terrain_of(scn, upto_t=None):
+    """The scenario's obstacles (all of them, or those present at upto_t) as a safe_landing.Terrain."""
+    from .safe_landing import Terrain
+    obs = [o for o in (scn.get("world") or {}).get("obstacles", [])
+           if upto_t is None or float(o.get("at", 0.0)) <= upto_t]
+    return Terrain([{k: v for k, v in o.items() if k != "at"} for o in obs])
+
+
+def _touchdown(tel):
+    """The sample where the vehicle ended up: the first disarmed one after flying, else the last."""
+    flew = False
+    for m in tel:
+        if m["armed"]:
+            flew = True
+        elif flew:
+            return m
+    return tel[-1] if tel else None
+
+
+def _c_landed_clear(tel, c, scn=None):
+    """Touched down on bare ground at least `clearance` m (horizontal) from every obstacle.
+    expect: false asserts the opposite (it landed on / next to one: shows the hazard)."""
+    m = _touchdown(tel)
+    if m is None:
+        return False, "no data"
+    n, e = m["truth"]["pos"][0], m["truth"]["pos"][1]
+    terrain = terrain_of(scn or {})
+    gap = terrain.clearance(n, e) - 0.25   # minus the landing-gear radius (sim/quad_sim.hpp LEG_RADIUS)
+    on = float(m.get("ground_h", 0.0))
+    clear = on == 0.0 and gap >= float(c.get("clearance", 0.5))
+    want = bool(c.get("expect", True))
+    where = "on a %.1f m obstacle" % on if on > 0 else "on the ground, %.2f m from the nearest obstacle" % gap
+    return clear == want, "touched down at (%.1f, %.1f) %s (t=%.1f)" % (n, e, where, m["t"])
+
+
+def _c_vision_landing(tel, c):
+    """The landing was steered to the companion's spot by t (shift: min distance from the plan)."""
+    by = float(c.get("by", 1e9))
+    hits = [m for m in tel if m["t"] <= by and m.get("vland", {}).get("active")]
+    if not hits:
+        rx = max((m.get("vland", {}).get("rx", 0) for m in tel), default=0)
+        return False, "never landed on a companion spot (%d LANDING_TARGETs received)" % rx
+    shift = max(m["vland"]["shift"] for m in hits)
+    ok = shift >= float(c.get("min_shift", 0.0)) and shift <= float(c.get("max_shift", 1e9))
+    return ok, "vision spot used from t=%.1f, %.1f m from the planned point" % (hits[0]["t"], shift)
+
+
+def _c_no_collisions(tel, c):
+    n = max((int(m.get("collisions", 0)) for m in tel), default=0)
+    return n == 0, "%d collision(s) with an obstacle's side" % n
+
 
 CHECKS = {
     "reached_alt": _c_reached_alt,               # min, by
@@ -500,7 +568,12 @@ CHECKS = {
     "mission_seq": _c_mission_seq,               # min (0-based item), by
     "mode": _c_mode,                             # name (e.g. RTL, LAND), from, to/by
     "compass": _c_compass,                       # name (SIM_MAG|SIM_MAG2), key, min, max, from, to/by | at
+
+    "landed_clear": _c_landed_clear,             # clearance (m, default 0.5), [expect false]
+    "vision_landing": _c_vision_landing,         # by, [min_shift, max_shift]  (companion spot used)
+    "no_collisions": _c_no_collisions,           # (never hit an obstacle's side)
 }
+_NEEDS_SCENARIO = {"landed_clear"}
 
 
 def evaluate(scn, tel):
@@ -512,7 +585,7 @@ def evaluate(scn, tel):
             results.append({"check": kind, "ok": False, "detail": "unknown check type"})
             continue
         try:
-            ok, detail = fn(tel, c)
+            ok, detail = fn(tel, c, scn) if kind in _NEEDS_SCENARIO else fn(tel, c)
         except (KeyError, ValueError, TypeError) as e:
             ok, detail = False, "check error: %r" % (e,)
         results.append({"check": kind, "ok": bool(ok), "detail": detail, "spec": c})
@@ -541,6 +614,9 @@ def flatten(m, prefix="", out=None):
 # ---------------------------------------------------------------- running
 def schedule(client, scn):
     """Send setup commands and every timed event to the SITL (exact in simulated time)."""
+    for o in (scn.get("world") or {}).get("obstacles", []):
+        for cmd in terrain_of({"world": {"obstacles": [o]}}).commands():
+            client.at(float(o.get("at", 0.0)), cmd)
     for cmd in scn["setup"]:
         client.at(0.0, cmd)
     for e in scn["events"]:
@@ -564,26 +640,46 @@ def run(scn, port=9100, sitl=None, speedup=0.0, seed=42, out_dir=None, run_id=No
     log_path = os.path.join(out_dir, tag + ".sitl.log") if out_dir else os.devnull
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    client = SitlClient(port=port, sitl=sitl, sitl_args=scenario_sitl_args(scn), speedup=speedup, seed=seed,
+    sitl_args = scenario_sitl_args(scn)
+    companion = None
+    if scn.get("companion"):
+        kind = scn["companion"] if isinstance(scn["companion"], str) else scn["companion"].get("type")
+        if kind != "vision_landing":
+            raise ValueError("unknown companion %r" % (kind,))
+        from .safe_landing import VisionLandingCompanion
+        opts = scn["companion"] if isinstance(scn["companion"], dict) else {}
+        cport = port + 1000
+        sitl_args = sitl_args + ["--companion", str(cport)]
+        companion = VisionLandingCompanion(terrain_of(scn, 0.0), cport, rate_hz=float(opts.get("rate_hz", 5.0)),
+                                           seed=seed)
+    client = SitlClient(port=port, sitl=sitl, sitl_args=sitl_args, speedup=speedup, seed=seed,
                         log_path=log_path)
     tel, acks = [], []
     client.start()
     try:
+        if companion:
+            client.at(0.0, "max_ahead 0.1")   # keep the SITL within 0.1 s of the companion
         schedule(client, scn)
         import time
         wall_limit = wall_timeout or (scn["duration"] / speedup * 2 + 30 if speedup > 0 else scn["duration"] + 60)
         start = time.time()
-        raw = []
-        while client.running() and time.time() - start < wall_limit:
-            raw += client.recv_raw(timeout=0.2)   # parse later: keep up with a fast SITL
-        raw += client.recv_raw(timeout=0.2)       # whatever was still queued
-        for m in client.parse(raw):
+        if companion is None:
+            raw = []
+            while client.running() and time.time() - start < wall_limit:
+                raw += client.recv_raw(timeout=0.2)   # parse later: keep up with a fast SITL
+            raw += client.recv_raw(timeout=0.2)       # whatever was still queued
+            msgs = client.parse(raw)
+        else:
+            msgs = _run_with_companion(client, companion, scn, start + wall_limit)
+        for m in msgs:
             if m.get("type") == "telem":
                 tel.append(m)
             elif m.get("type") == "ack":
                 acks.append(m)
     finally:
         client.stop()
+        if companion:
+            companion.close()
     refused = [a for a in acks if not a["ok"]]
     checks = evaluate(scn, tel)
     for a in refused:
@@ -611,6 +707,29 @@ def run(scn, port=9100, sitl=None, speedup=0.0, seed=42, out_dir=None, run_id=No
             json.dump(result, f, indent=2, default=str)
     result["telemetry"] = tel
     return result
+
+
+def _run_with_companion(client, companion, scn, deadline):
+    """Process telemetry as it arrives: the companion sees each sample, and the SITL is held
+    within 0.1 s of what we processed ("seen"), so the companion's replies arrive in time."""
+    import time
+    out = []
+    seen = -1.0
+    pending = sorted(((float(o.get("at", 0.0)), o) for o in scn["world"]["obstacles"] if float(o.get("at", 0.0)) > 0),
+                     key=lambda x: x[0])
+    while client.running() and time.time() < deadline:
+        for m in client.parse(client.recv_raw(timeout=0.02)):
+            if m.get("type") == "telem":
+                while pending and pending[0][0] <= m["t"]:   # obstacles that appear later
+                    companion.terrain.add({k: v for k, v in pending.pop(0)[1].items() if k != "at"})
+                m["companion"] = dict(companion.on_telem(m))
+                if m["t"] - seen >= 0.02:
+                    seen = m["t"]
+                    client.send("seen %.3f" % seen)
+            out.append(m)
+        companion.poll()
+    out += list(client.parse(client.recv_raw(timeout=0.2)))
+    return out
 
 
 def write_dataset(path, tel, result):

@@ -1,0 +1,46 @@
+name: quad_vision_land_rocks
+description: >
+  Vision safe landing in LAND mode over a boulder field. The pilot (here: a
+  command) switches to LAND while the quad hovers over rocks; the companion's
+  depth camera finds a gap at least 1.25 m from every rock and the landing goes
+  there. Rock positions are random in randomized runs.
+vehicle: quad
+duration: 50
+vars:
+  wind_n: [-2, 2]
+  wind_e: [-2, 2]
+  r1n: [-1.5, 1.5]
+  r1e: [10.5, 13.5]
+  r2n: [-3, 0]
+  r2e: [9, 12]
+  r3n: [0, 3]
+  r3e: [12, 15]
+  r4n: [1, 3]
+  r4e: [9, 11]
+world:
+  obstacles:
+    - {box: ["{r1n}", "{r1e}", 1.2, 0.9, 0.6]}
+    - {box: ["{r2n}", "{r2e}", 0.8, 1.4, 0.5]}
+    - {cyl: ["{r3n}", "{r3e}", 0.6, 0.8]}
+    - {cyl: ["{r4n}", "{r4e}", 0.5, 0.4]}
+    - {box: [-1, 14.5, 2.0, 1.0, 1.0]}
+companion: vision_landing
+setup:
+  - wind {wind_n} {wind_e} 0
+  - mission clear
+  - mission takeoff 8
+  - mission wp 0 12 8 60
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+  - {t: 16.0, cmd: mode land}
+checks:
+  - {check: mode, name: LAND, from: 16, to: 20}
+  - {check: vision_landing, by: 30}
+  - {check: landed_clear, clearance: 0.4}
+  - {check: no_collisions}
+  - {check: disarmed_by, by: 50}
+  - {check: touchdown_speed_below, mps: 1.0}
+  - {check: near, n: 0, e: 12, m: 8, from: 16, to: 50}
+  - {check: failsafe, action: NONE}

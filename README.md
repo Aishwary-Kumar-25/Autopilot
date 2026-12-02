@@ -161,6 +161,11 @@ adjust their gains in flight (bounded, back to the saved gains on any trouble) f
 a payload, other props or a bad tune; `ATUNE_SAVE` keeps the result. See
 [docs/ADAPTIVE_TUNING.md](docs/ADAPTIVE_TUNING.md).
 
+Vision safe landing: a companion computer with a downward depth camera picks a
+flat spot clear of obstacles and sends it (MAVLink LANDING_TARGET); every landing
+(LAND, mission, RTL, failsafe) goes there instead of onto a car or a rock. The
+companion is simulated in `ros2/autopilot_sim`. See [docs/VISION_LANDING.md](docs/VISION_LANDING.md).
+
 ### 5. Test without hardware: scenarios, datasets, ROS 2 and Gazebo
 ```bash
 pip install pyyaml

@@ -1,0 +1,35 @@
+name: quad_vision_rtl_car_at_home
+description: >
+  Vision safe landing on return to launch: while the quad is away, a car parks
+  on the launch point. RTL flies home; the companion sees the car and moves the
+  landing next to it instead of onto it.
+vehicle: quad
+duration: 70
+vars:
+  wind_n: [-3, 3]
+  wind_e: [-3, 3]
+  car_n: [-1, 1]
+  car_e: [-1, 1]
+world:
+  obstacles:
+    - {box: ["{car_n}", "{car_e}", 4.5, 1.8, 1.5], at: 12}   # arrives after take-off
+companion: vision_landing
+setup:
+  - wind {wind_n} {wind_e} 0
+  - mission clear
+  - mission takeoff 10
+  - mission wp 25 0 10 3
+  - mission rtl
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+checks:
+  - {check: mission_seq, min: 2, by: 25}
+  - {check: vision_landing, by: 50, min_shift: 1.0}
+  - {check: landed_clear, clearance: 0.4}
+  - {check: no_collisions}
+  - {check: disarmed_by, by: 70}
+  - {check: touchdown_speed_below, mps: 1.0}
+  - {check: near, n: 0, e: 0, m: 8, at: 69}
+  - {check: failsafe, action: NONE}

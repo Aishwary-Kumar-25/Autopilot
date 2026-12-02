@@ -105,7 +105,7 @@ PASS  quad_gps_loss                        2001 samples
 PASS  quad_gps_spoof                       1751 samples
 PASS  quad_hover                           2001 samples
 ...
-20/20 passed in 6.5 s
+NN/NN passed in 30 s
 ```
 
 | Scenario | Vehicle | What happens | What must hold |
@@ -143,6 +143,13 @@ PASS  quad_hover                           2001 samples
 | `quad_energy_rtl` | quad | Mostly used pack (3.7-3.9 of 5 Ah), mission to a waypoint 400 m out | predictive failsafe turns home (reason `energy`) before 250 m, lands at home with the 15 % reserve intact |
 | `quad_battery_trend` | quad | Same, but no pack capacity given, only `FS_BATT_LOW_V` 14.0 V | the voltage trend predicts 14.0 V, it turns home early; the reactive low-voltage failsafe never fires |
 | `quad_gps_fade` | quad | Loitering 150 m out, GPS fades: 14 to 3 satellites, HDOP 0.8 to 9 over 85-110 s | turns home on the trend (reason `gps_trend`), lands at home before the fix is lost |
+| `quad_land_car_blind` | quad | Mission lands where a car is parked, no companion | ends up on the car's roof (shows the hazard) |
+| `quad_vision_land_car` | quad | Same, with the vision safe-landing companion; car placed at random, tree beside it | lands on bare ground clear of both, disarms |
+| `quad_vision_land_rocks` | quad | LAND mode over a random boulder field | finds a gap, lands clear |
+| `quad_vision_rtl_car_at_home` | quad | A car parks on the launch point during the flight; RTL | lands next to the car, not on it |
+
+The four landing scenarios use obstacles (`world:`) and the companion computer
+(`companion: vision_landing`); see [VISION_LANDING.md](VISION_LANDING.md).
 
 ### Writing a scenario
 
@@ -184,7 +191,8 @@ Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejecte
 pitch rate, i.e. no oscillation). `value` checks any telemetry field by its dotted
 path (`{check: value, key: battery.pct, min: 15, from: 10}`, `at`, `any`, `mean`,
 `armed_only`), and `no_failsafe_reason` (`reason: battery`) that the failsafe never
-cited a reason. Each one is a short
+cited a reason; for vision landing `landed_clear`, `vision_landing` and
+`no_collisions`. Each one is a short
 function in `autopilot_sim/scenario.py`, so adding a check is easy.
 
 **Stick meaning** (`sticks roll pitch yaw throttle [forward lateral]`, the same

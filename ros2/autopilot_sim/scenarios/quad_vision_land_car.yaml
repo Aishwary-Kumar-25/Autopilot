@@ -1,0 +1,41 @@
+name: quad_vision_land_car
+description: >
+  Vision safe landing. A mission lands at (15, 0), but a car is parked there with
+  a tree next to it. The companion computer's downward depth camera maps the
+  ground, finds the nearest flat spot clear of both, and sends it (MAVLink
+  LANDING_TARGET); LAND moves there and touches down on bare ground.
+  Compare quad_land_car_blind: the same flight with no companion lands on the roof.
+vehicle: quad
+duration: 60
+vars:
+  wind_n: [-3, 3]
+  wind_e: [-3, 3]
+  car_n: [13.5, 16.5]          # the car is roughly, not exactly, at the landing point
+  car_e: [-1, 1]
+  car_yaw_long: {choice: [4.5, 1.8]}   # parked north-south or east-west
+  car_yaw_wide: {choice: [1.8, 4.5]}
+world:
+  obstacles:
+    - {box: ["{car_n}", "{car_e}", "{car_yaw_long}", "{car_yaw_wide}", 1.5]}
+    - {cyl: [15, -4, 1.2, 6]}               # a tree
+companion: vision_landing
+setup:
+  - wind {wind_n} {wind_e} 0
+  - mission clear
+  - mission takeoff 10
+  - mission wp 15 0 10
+  - mission land 15 0
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+checks:
+  - {check: reached_alt, min: 9, by: 15}
+  - {check: vision_landing, by: 30, min_shift: 1.0, max_shift: 10}
+  - {check: landed_clear, clearance: 0.4}
+  - {check: no_collisions}
+  - {check: disarmed_by, by: 60}
+  - {check: touchdown_speed_below, mps: 1.0}
+  - {check: near, n: 15, e: 0, m: 9, from: 20, to: 60}
+  - {check: max_tilt_below, deg: 27}
+  - {check: failsafe, action: NONE}
