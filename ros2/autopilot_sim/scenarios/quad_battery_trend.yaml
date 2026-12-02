@@ -1,0 +1,34 @@
+name: quad_battery_trend
+description: >
+  Predictive failsafe, voltage trend. Same long mission on a partly used pack, but
+  the autopilot is NOT told the capacity (BATT_CAPACITY 0), only the low-voltage
+  limit (FS_BATT_LOW_V 14.0 V, where it would otherwise land in place). From the
+  slope of the load-compensated voltage it must predict when it will reach 14.0 V,
+  turn home before that (reason "energy"), and land at home without the reactive
+  low-voltage failsafe ("battery") ever firing.
+vehicle: quad
+duration: 170
+vars:
+  used_mah: [3450, 3650]
+  wind_n: [-2, 2]
+setup:
+  - battery_used {used_mah}
+  - param BATT_CAPACITY 0
+  - param FS_BATT_LOW_V 14.0
+  - wind {wind_n} 0 0
+  - mission clear
+  - mission takeoff 10
+  - mission wp 400 0 10
+  - mission rtl
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+checks:
+  - {check: failsafe, action: LAND, reason: energy, from: 30, by: 100}
+  - {check: value, key: truth.pos.0, max: 350}
+  - {check: no_failsafe_reason, reason: battery}          # the reactive low-voltage failsafe never needed
+  - {check: near, n: 0, e: 0, m: 2.0, at: 169}
+  - {check: touchdown_speed_below, mps: 1.0}
+  - {check: disarmed_by, by: 170}
+  - {check: max_tilt_below, deg: 27}

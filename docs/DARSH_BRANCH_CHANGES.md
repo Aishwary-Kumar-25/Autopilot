@@ -660,3 +660,29 @@ Full guide: [ADAPTIVE_TUNING.md](ADAPTIVE_TUNING.md). Off by default
 - Found: a hexa motor failure exactly as the pilot releases a yaw manoeuvre trips
   up the motor-failure detector (wrong motor 4/24, 8 hard touchdowns, tuning off).
 
+---
+
+## Predictive failsafe (Arv's item)
+
+Full write-up: [PREDICTIVE_FAILSAFE.md](PREDICTIVE_FAILSAFE.md).
+
+- **Energy to get home** (`control/predictive_failsafe.*`, reason `energy`): each
+  loop it compares the energy the RTL from here would need (average current x the
+  navigator's climb + cruise + descent time) with what is left above
+  `FS_PRED_RESERVE` of `BATT_CAPACITY`, and turns home when it is only just enough
+  (`FS_PRED_MARGIN`). Without a capacity it uses a load-compensated voltage trend
+  to predict reaching `FS_BATT_LOW_V`.
+- **GPS trend** (reason `gps_trend`): satellites and HDOP falling over 20 s means
+  the fix will be gone before the vehicle could be home, so it returns while the
+  position is still good.
+- Both are committed like the battery failsafe; a multicopter flies home (FS_RTL),
+  others land or stop. New parameters `BATT_CAPACITY`, `FS_PREDICT`,
+  `FS_PRED_RESERVE`, `FS_PRED_MARGIN`; GCS messages; telemetry `predict` block.
+- Simulator: `gps_degrade`, `gps_quality` and `param` bridge commands, simulated
+  GPS now reports HDOP, scenarios `quad_energy_rtl`, `quad_battery_trend`,
+  `quad_gps_fade` (each fails with `FS_PREDICT 0`), new checks `value` and
+  `no_failsafe_reason`. The bridge's `vehicle` command now re-applies parameters
+  after a switch, as the GCS link already did.
+- Tests: `tests/test_predictive_failsafe.cpp` (time model, energy, voltage trend
+  with load steps, GPS trend incl. no false alarm on a steady or mediocre fix, and
+  two closed-loop SITL flights).

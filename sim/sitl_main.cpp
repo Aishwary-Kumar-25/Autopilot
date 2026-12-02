@@ -293,6 +293,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "UDP: %s\n", udp.last_error().c_str());
         return 1;
     }
+    // The simulated pack's capacity is known: the predictive failsafe budgets with it.
+    vm.get_predictor().config().capacity_mah = static_cast<float>(battery.capacity_mah);
     comms::ParamStore params;
     comms::register_vehicle_params(params, vm);
     if (bridge) bridge->set_params(&params);
@@ -523,7 +525,13 @@ int main(int argc, char** argv) {
             hal.time().advance_time_ms(LOOP_US / 1000);
         }
         battery.step(world.body().load(), LOOP_US * 1e-6);
-        vm.set_battery_voltage(static_cast<float>(battery.voltage));
+        {
+            control::BatteryStatus bs;
+            bs.voltage_v = static_cast<float>(battery.voltage);
+            bs.current_a = static_cast<float>(battery.current_a);
+            bs.consumed_mah = static_cast<float>(battery.used_mah);
+            vm.set_battery(bs);
+        }
         link.set_battery(static_cast<float>(battery.voltage), static_cast<float>(battery.current_a),
                          battery.remaining_pct());
 

@@ -113,6 +113,8 @@ std::string failsafe_reason_names(uint8_t r) {
     add(control::FS_ESTIMATOR, "estimator");
     add(control::FS_NO_IMU, "no_imu");
     add(control::FS_MOTOR, "motor");
+    add(control::FS_ENERGY, "energy");
+    add(control::FS_GPS_TREND, "gps_trend");
     return out;
 }
 
@@ -346,7 +348,10 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         vehicles::VehicleType type;
         if (!vehicle_from_name(v, type)) { msg = "unknown vehicle " + v; return false; }
         std::string why;
-        if (_vm.get_active_type() != type && !_vm.switch_vehicle(type, why)) { msg = why; return false; }
+        if (_vm.get_active_type() != type) {
+            if (!_vm.switch_vehicle(type, why)) { msg = why; return false; }
+            if (_params) _params->apply_all();   // the new vehicle object starts with built-in defaults
+        }
         if (_world.sync()) apply_env();
         msg = _vm.get_active_type_name();
         return true;
@@ -522,6 +527,27 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         msg = b;
         return true;
     }
+    if (cmd == "gps_degrade") {
+        // gps_degrade SECONDS [to_sats] [to_hdop]: reception fades linearly; "gps_degrade off" restores it
+        std::string a;
+        in >> a;
+        if (a == "off") { _s.gps->restore(); msg = "gps reception restored"; return true; }
+        double secs = 0.0;
+        try { secs = std::stod(a); } catch (...) { msg = "usage: gps_degrade SECONDS [to_sats] [to_hdop] | off"; return false; }
+        int to_sats = 3;
+        double to_hdop = 9.0;
+        if (in >> to_sats) in >> to_hdop;
+        _s.gps->degrade(secs, to_sats, to_hdop);
+        msg = "gps degrading";
+        return true;
+    }
+    if (cmd == "gps_quality") {
+        int n = 0;
+        double h = 0.0;
+        if (!(in >> n >> h)) { msg = "usage: gps_quality sats hdop"; return false; }
+        _s.gps->degrade(0.0, n, h);
+        return true;
+    }
     if (cmd == "battery_used") {
         if (!(in >> _bat.used_mah)) { msg = "usage: battery_used mAh"; return false; }
         return true;
@@ -553,6 +579,7 @@ std::string SimBridge::active_faults() const {
     if (_env.mag_anomaly.norm() > 0) add("mag:anomaly");
     if (_s.gps->fault() != Fault::NONE) add(std::string("gps:") + fault_name(_s.gps->fault()));
     if (_s.gps->pos_offset.norm() > 0 || _s.gps->vel_offset.norm() > 0 || _s.gps->drag_accel.norm() > 0) add("gps:spoof");
+    if (_s.gps->degrading()) add("gps:degrading");
     for (int i = 0; i < 16; ++i) {
         if (_env.motor_health[i] < 1.0) {
             char b[32];
@@ -702,6 +729,7 @@ void SimBridge::send_telemetry() {
     j.begin_obj();
     j.key("fix"); j.num(g.fix_type);
     j.key("sats"); j.num(g.satellites);
+    j.key("hdop"); j.num(g.hdop);
     j.key("lat"); j.num(g.latitude_deg);
     j.key("lon"); j.num(g.longitude_deg);
     j.key("alt"); j.num(g.altitude_msl_m);
@@ -795,7 +823,24 @@ void SimBridge::send_telemetry() {
     j.key("v"); j.num(_bat.voltage);
     j.key("a"); j.num(_bat.current_a);
     j.key("pct"); j.num(_bat.remaining_pct());
+    j.key("used_mah"); j.num(_bat.used_mah);
     j.end_obj();
+    {
+        // Predictive failsafe: what it expects (negative = not available yet).
+        const auto& pf = _vm.get_predictor();
+        const auto& ps = pf.status();
+        j.key("predict");
+        j.begin_obj();
+        j.key("time_home"); j.num(ps.time_home_s);
+        j.key("current"); j.num(ps.current_avg_a);
+        j.key("mah_needed"); j.num(ps.mah_needed);
+        j.key("mah_left"); j.num(ps.mah_left);
+        j.key("time_to_low_v"); j.num(ps.time_to_low_v_s);
+        j.key("r_int"); j.num(ps.r_internal_ohm);
+        j.key("gps_time_left"); j.num(ps.gps_time_left_s);
+        j.key("reasons"); j.str(failsafe_reason_names(pf.reasons()));
+        j.end_obj();
+    }
     j.key("env");
     j.begin_obj();
     j.key("wind"); j.v3(_env.wind);

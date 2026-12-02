@@ -324,10 +324,18 @@ def _path_value(m, path):
 
 
 def _c_value(tel, c):
-    """Any telemetry field by dotted path (e.g. filters.pwm_jitter, filters.notch_hz.1)
-    within min..max: every sample in the window, or with any: true at least one."""
+    """Any telemetry field by dotted path (e.g. filters.pwm_jitter, filters.notch_hz.1,
+    battery.pct) within min..max: every sample in the window, at one time (at), with
+    any: true at least once, with mean: the window average. armed_only: only samples
+    while armed."""
     path = c["key"]
-    w = _window(tel, c, default_to=c.get("by"))
+    if "at" in c:
+        at = float(c["at"])
+        w = [min(tel, key=lambda x: abs(x["t"] - at))] if tel else []
+    else:
+        w = _window(tel, c, default_to=c.get("by"))
+    if c.get("armed_only"):
+        w = [m for m in w if m.get("armed")]
     lo, hi = float(c.get("min", -1e18)), float(c.get("max", 1e18))
     vals = [(m["t"], _path_value(m, path)) for m in w]
     if not vals:
@@ -341,8 +349,22 @@ def _c_value(tel, c):
         avg = sum(v for _, v in vals) / len(vals)
         return lo <= avg <= hi, "mean %s = %.3g over t=%g..%g (allowed %s)" % (path, avg, vals[0][0], vals[-1][0], rng)
     bad = [(t, v) for t, v in vals if not (lo <= v <= hi)]
-    return not bad, ("%s stayed in %s" % (path, rng) if not bad
-                     else "%s = %g at t=%.2f (allowed %s)" % (path, bad[0][1], bad[0][0], rng))
+    if not bad:
+        lo_v, hi_v = min(v for _, v in vals), max(v for _, v in vals)
+        return True, "%s stayed in %s (%g..%g)" % (path, rng, lo_v, hi_v)
+    return False, "%s = %g at t=%.2f (allowed %s)" % (path, bad[0][1], bad[0][0], rng)
+
+
+def _c_no_failsafe_reason(tel, c):
+    """The failsafe never cites this reason in the window (e.g. the reactive low-voltage
+    "battery" when the predictive one should have acted first)."""
+    want = c["reason"]
+    w = _window(tel, c)
+    reasons = [r for m in w for r in m.get("failsafe", {}).get("reasons", "").split("+") if r]
+    hits = [m for m in w if want in m.get("failsafe", {}).get("reasons", "").split("+")]
+    return not hits, ("failsafe %s at t=%.2f" % (want, hits[0]["t"]) if hits
+                      else "never %s (seen: %s)" % (want, ",".join(sorted(set(reasons))) or "none"))
+
 
 def _c_tune(tel, c):
     """An adaptive-tuning field (tune.<key>: state, roll, pitch, yaw, climb, b_roll, osc, ...)
@@ -469,7 +491,8 @@ CHECKS = {
     "heading_change": _c_heading_change,         # min_deg, max_deg, [direction right|left], from, to
     "touchdown_speed_below": _c_touchdown_speed_below,  # mps
     "est": _c_est,                               # key (est.<key>), min, max, from, to/by, [any]
-    "value": _c_value,                           # key (dotted telemetry path), min, max, from, to/by, [any|mean]
+    "value": _c_value,                           # key (dotted telemetry path), min, max, from, to/by | at, [any|mean], [armed_only]
+    "no_failsafe_reason": _c_no_failsafe_reason, # reason (e.g. battery), from, to
     "near": _c_near,                             # n, e, m, from, to | at  (horizontal, truth, m)
     "tune": _c_tune,                             # key (tune.<key>), min, max, from, to/by, [any]
     "max_rate_below": _c_max_rate_below,         # deg_s, from, to   (true roll/pitch rate)

@@ -404,8 +404,14 @@ class AutopilotBridge(Node):
         s.name = "autopilot/failsafe"
         s.level = DiagnosticStatus.OK if fs.get("action", "NONE") == "NONE" else DiagnosticStatus.ERROR
         s.message = fs.get("action", "NONE") + (" (%s)" % fs["reasons"] if fs.get("reasons") else "")
+        pr = m.get("predict", {})
         s.values = [KeyValue(key="faults", value=m.get("faults", "")),
-                    KeyValue(key="active_imu", value=m["active"].get("imu", ""))]
+                    KeyValue(key="active_imu", value=m["active"].get("imu", "")),
+                    KeyValue(key="predicted", value=pr.get("reasons", "")),
+                    KeyValue(key="time_home_s", value="%.1f" % _f(pr.get("time_home", -1))),
+                    KeyValue(key="mah_needed", value="%.0f" % _f(pr.get("mah_needed", -1))),
+                    KeyValue(key="mah_left", value="%.0f" % _f(pr.get("mah_left", -1))),
+                    KeyValue(key="gps_time_left_s", value="%.1f" % _f(pr.get("gps_time_left", -1)))]
         arr.status.append(s)
         est = m.get("est", {})
         s = DiagnosticStatus()

@@ -136,11 +136,13 @@ PASS  quad_hover                           2001 samples
 | `rover_mission` | rover | 15 m square mission at 2 m/s, then RTL | mission COMPLETE, stopped within 3 m of home |
 | `quad_vibration_notch` | quad | Motor vibration on the gyro (~70 Hz); RPM notch switched on in flight | vibration on the motors drops > 3x, notch tracks the ESC RPM, filter lag <= 30° |
 | `quad_gyro_lag_clamp` | quad | Gyro low-pass set to 1-6 Hz ("kill the vibration") | the lag budget raises the cut-off, lag <= 30°, flies doublets normally |
-
 | `quad_tune_hot` | quad | Rate gains 3x too hot, 16 ms latency, adaptive tuning on | gains backed off, no oscillation left, altitude held (rings and climbs away with tuning off) |
 | `quad_tune_soft` | quad | Rate gains 1/3 of needed, gusts, adaptive tuning on | gains raised 2x or more, the airframe's effectiveness identified |
 | `quad_tune_payload` | quad | Payload hooked on in a hover (mass and inertia up) | rate gains raised about with the inertia, climb gain with the hover throttle |
 | `hexa_tune_motor_failure` | hexa | Motor dies with adaptive tuning on | back to the saved gains, keeps flying on five |
+| `quad_energy_rtl` | quad | Mostly used pack (3.7-3.9 of 5 Ah), mission to a waypoint 400 m out | predictive failsafe turns home (reason `energy`) before 250 m, lands at home with the 15 % reserve intact |
+| `quad_battery_trend` | quad | Same, but no pack capacity given, only `FS_BATT_LOW_V` 14.0 V | the voltage trend predicts 14.0 V, it turns home early; the reactive low-voltage failsafe never fires |
+| `quad_gps_fade` | quad | Loitering 150 m out, GPS fades: 14 to 3 satellites, HDOP 0.8 to 9 over 85-110 s | turns home on the trend (reason `gps_trend`), lands at home before the fix is lost |
 
 ### Writing a scenario
 
@@ -179,7 +181,10 @@ Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejecte
 `mission_state` (`state: ACTIVE|PAUSED|COMPLETE`, `by`), `mission_seq` (`min`,
 `by`) and `mode` (`name`, window), and for adaptive tuning `tune` (any
 `tune.<key>`, like `est`) and `max_rate_below` (`deg_s`, window: true roll /
-pitch rate, i.e. no oscillation). Each one is a short
+pitch rate, i.e. no oscillation). `value` checks any telemetry field by its dotted
+path (`{check: value, key: battery.pct, min: 15, from: 10}`, `at`, `any`, `mean`,
+`armed_only`), and `no_failsafe_reason` (`reason: battery`) that the failsafe never
+cited a reason. Each one is a short
 function in `autopilot_sim/scenario.py`, so adding a check is easy.
 
 **Stick meaning** (`sticks roll pitch yaw throttle [forward lateral]`, the same
@@ -305,13 +310,14 @@ simulated time t.
 | `gyro_bias imu x y z`, `accel_noise imu sd` | residual gyro bias (rad/s), vibration (m/s²) |
 | `vibration imu amp [h2]` | motor vibration on the gyro: rad/s per axis at hover RPM, at each motor's rotation rate (optional 2nd harmonic ratio) |
 | `max_rpm rpm` | motor RPM at full thrust (prop size: sets the vibration frequency and the ESC telemetry) |
-| `param NAME value` | set a firmware parameter, as from a ground station (e.g. `param GYRO_HNTCH_EN 1`) |
+| `param NAME [value]` | read or set any firmware parameter, as from a ground station (e.g. `param GYRO_HNTCH_EN 1`, `param ATUNE_ENABLE 1`, `param FS_PREDICT 0`) |
 | `gps_noise pos vel [alt]`, `baro_noise m` | sensor noise levels (m, m/s) |
 | `motor <n> <health>` | motor n (1-based): 0 = dead, 0.5 = damaged prop |
 | `wind n e d`, `current n e`, `mass kg`, `max_thrust N` | environment and airframe |
 | `inertia_scale k`, `latency s` | multirotor payload / airframe change (inertia x k), command-to-motor delay (0-0.1 s) |
-| `param NAME [value]` | read or set any firmware parameter (e.g. `param ATUNE_ENABLE 1`, `param MC_ROLLRATE_P 0.45`) |
-| `battery_used mAh` | drain the simulated battery |
+| `battery_used mAh` | drain the simulated battery (4S 5000 mAh) |
+| `gps_degrade SECONDS [to_sats] [to_hdop]`, `gps_degrade off` | GPS reception fades linearly (default to 3 satellites, HDOP 9); below 5 satellites there is no fix |
+| `gps_quality sats hdop` | set the reported satellites / HDOP at once |
 | `quit` | stop the SITL |
 
 The `autopilot_sitl` options for this are `--bridge PORT`, `--bridge-rate HZ`,

@@ -120,6 +120,7 @@ Safety rules:
 | COMPASS_OFS_X/Y/Z, COMPASS2_OFS_X/Y/Z, COMPASS_LEARN | float G / int | compass hard-iron offsets (learned in flight, saved after disarm) and learning on/off, see [COMPASS.md](COMPASS.md) |
 | FS_RC_TIMEOUT | int ms | RC-loss failsafe delay |
 | FS_BATT_LOW_V | float V | battery failsafe threshold (0 = off) |
+| BATT_CAPACITY, FS_PREDICT, FS_PRED_RESERVE, FS_PRED_MARGIN | | predictive failsafe, see [PREDICTIVE_FAILSAFE.md](PREDICTIVE_FAILSAFE.md) |
 | MC_HOVER_THR | float | initial hover throttle (it keeps learning in flight) |
 | MC_ROLL_P, MC_PITCH_P | float | angle loop P |
 | MC_ROLLRATE_P/I/D, MC_PITCHRATE_P/I/D, MC_YAWRATE_P/I | float | rate loops |

@@ -99,10 +99,15 @@ LAND can't be armed into; they are entered in flight.
 |---|---|---|
 | RC lost (not in AUTO/RTL/LAND) | RTL if the position is good and home is known, else land | land in place |
 | Battery low | RTL (same conditions) | land in place |
+| Predicted: battery only just covers the trip home (`energy`) | RTL (same conditions), early | land in place |
+| Predicted: GPS fading, gone before it could be home (`gps_trend`) | RTL while the position is still good | off |
 | Estimator, IMU or motor failure | land in place | land in place |
 | GPS lost during AUTO / RTL / LAND | brake (on the rotor-drag airspeed estimate) and land; a rover stops (HOLD) | same |
 
 RTL lands straight away when it is already within 5 m of home.
+
+The two "predicted" rows are the predictive failsafe, which acts before a limit is
+hit; see [PREDICTIVE_FAILSAFE.md](PREDICTIVE_FAILSAFE.md).
 
 ## Parameters
 

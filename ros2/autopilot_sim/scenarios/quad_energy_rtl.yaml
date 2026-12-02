@@ -1,0 +1,36 @@
+name: quad_energy_rtl
+description: >
+  Predictive failsafe, energy model. The quad starts with a mostly used pack and a
+  mission to a waypoint 400 m out, more than the battery can fly there and back.
+  Knowing the pack capacity (BATT_CAPACITY) and the current it draws, the autopilot
+  must see that the energy left only just covers the trip home, turn back on its own
+  (failsafe reason "energy") well before the waypoint, land at home and disarm with
+  at least the FS_PRED_RESERVE (15 %) still in the pack. A plain low-voltage
+  failsafe would only react after the reserve is gone, far from home.
+vehicle: quad
+duration: 160
+vars:
+  used_mah: [3700, 3900]
+  wind_n: [-2, 2]
+  wind_e: [-2, 2]
+setup:
+  - battery_used {used_mah}
+  - wind {wind_n} {wind_e} 0
+  - mission clear
+  - mission takeoff 10
+  - mission wp 400 0 10
+  - mission rtl
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+checks:
+  - {check: reached_alt, min: 9, by: 15}
+  - {check: failsafe, action: LAND, reason: energy, from: 10, by: 70}
+  - {check: value, key: truth.pos.0, max: 250}          # turned back long before the 400 m waypoint
+  - {check: value, key: battery.pct, min: 15, from: 10}   # never dipped into the reserve
+  - {check: near, n: 0, e: 0, m: 2.0, at: 159}
+  - {check: touchdown_speed_below, mps: 1.0}
+  - {check: disarmed_by, by: 160}
+  - {check: max_tilt_below, deg: 27}
+  - {check: no_failsafe_reason, reason: gps_trend}
