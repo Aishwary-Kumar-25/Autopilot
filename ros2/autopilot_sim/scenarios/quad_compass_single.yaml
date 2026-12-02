@@ -1,0 +1,37 @@
+name: quad_compass_single
+description: >
+  Only one compass, and a field that turns with the vehicle lands on it mid-hover.
+  With nothing to compare against, the heading must hold on the gyro (the compass
+  fails its strength / dip / heading checks), and the offset is learned once the pilot
+  yaws the vehicle around: turning tells a body-fixed offset from a ground-fixed field.
+  After the correction the compass is fused again.
+vehicle: quad
+mode: alt_hold
+sitl_args: [--compasses, 1]
+duration: 45
+vars:
+  fault_t: [10, 13]
+  bx: [-0.2, 0.3]
+  by: {choice: [0.2, -0.25, 0.15, -0.15, 0.25]}   # always a clear heading error at the hover heading
+  yaw_rate: [0.4, 0.8]   # yaw stick
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: "{fault_t}", cmd: "mag_interference {bx} {by} 0"}
+  - {t: 17, cmd: "sticks 0 0 {yaw_rate} 0.5"}     # the pilot turns around
+  - {t: 21, cmd: sticks 0 0 0 0.5}
+  - {t: 23, cmd: "sticks 0 0 -{yaw_rate} 0.5"}
+  - {t: 27, cmd: sticks 0 0 0 0.5}
+checks:
+  - {check: yaw_error_below, deg: 6}                                     # gyro-held, then compass again
+  - {check: tilt_error_below, deg: 6}
+  - {check: est, key: mag_used, max: 0, from: "{fault_t} + 0.2", to: 17}  # bad compass not fused
+  - {check: heading_change, from: 17, to: 22, min_deg: 60}
+  - {check: est, key: mag_relearns, min: 1, any: true, by: 35}
+  - {check: compass, name: SIM_MAG, key: cal_err, max: 0.03, from: 36}
+  - {check: est, key: mag_used, min: 1, from: 40}                         # fused again
+  - {check: yaw_error_below, deg: 3, from: 42}
+  - {check: alt_between, from: 8, to: 45, min: 2.0, max: 9}
+  - {check: failsafe, action: NONE}

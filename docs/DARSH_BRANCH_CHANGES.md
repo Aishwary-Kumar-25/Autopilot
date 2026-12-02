@@ -599,3 +599,33 @@ Details, numbers and limits: [BACKUP_ESTIMATOR.md](BACKUP_ESTIMATOR.md).
   `quad_gyro_drift`, `quad_gyro_drift_no_gps`, `quad_imu_gyro_offset`
   (20/20 randomized each). No switches in 270 randomized runs of the scenarios that
   were already there.
+
+---
+
+## Two compasses: cross-checks, failover, in-flight recalibration
+
+Suhas's proposal. Full guide: [COMPASS.md](COMPASS.md).
+
+- **`fusion/compass_monitor.*`** (new, run by the estimator before it fuses the
+  compass): every sample of every compass is checked against the Earth field
+  learned on the ground (strength, dip), a gyro-held heading, and the other
+  compass. A failing sample is not fused; a compass that keeps failing is
+  DEGRADED in SensorManager, which fails over to the other one. It comes back
+  after 3 s of clean samples.
+- **In-flight offset learning** for a compass that was left out: a 6-state Kalman
+  filter (`m = Rᵀ B + o`) separates an offset that turns with the vehicle from a
+  ground-fixed anomaly. With two compasses, the difference to the good one gives
+  the offset at once; with one, a yaw turn does. The learned offset goes into the
+  driver calibration and, after disarming, into `COMPASS_OFS_*` /
+  `COMPASS2_OFS_*` (saved). `COMPASS_LEARN` turns learning off.
+- Pre-arm check "Compass inconsistent"; STATUSTEXT on compass inconsistent /
+  consistent again / offsets relearned.
+- Simulator: two compasses by default (`--compasses 1` for one), both through the
+  driver calibration; `mag2_interference`, `mag_anomaly`, `fault mag2`; per-compass
+  telemetry and a `compass` scenario check. Four scenarios:
+  `quad_compass_interference` (now with heading, failover and relearn checks),
+  `quad_compass_single`, `quad_compass_anomaly`, `rover_compass_interference`.
+- Before / after, 20 randomized runs: quad heading error median 39° → 0.5°;
+  rover mission with a disturbed compass finished 1/20 → 20/20.
+- Tests: `tests/test_compass_monitor.cpp` (48 checks: unit + closed-loop SITL
+  with the saved parameters and the pre-arm check).

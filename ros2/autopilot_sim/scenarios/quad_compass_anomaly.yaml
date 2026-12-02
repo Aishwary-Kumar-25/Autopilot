@@ -1,0 +1,33 @@
+name: quad_compass_anomaly
+description: >
+  The quad hovers over a steel structure: a field fixed to the ground reaches both
+  compasses alike, then goes away when it climbs clear. This is not a calibration
+  problem: no offset may be learned (a turn inside the anomaly proves it does not move
+  with the vehicle). Both compasses are ignored while it lasts, the heading holds on
+  the gyro, and both come back afterwards.
+vehicle: quad
+mode: alt_hold
+duration: 40
+vars:
+  t_on: [10, 12]
+  an: [-0.2, -0.1]
+  ae: [0.1, 0.2]
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: "{t_on}", cmd: "mag_anomaly {an} {ae} 0"}
+  - {t: 15, cmd: sticks 0 0 0.6 0.5}
+  - {t: 19, cmd: sticks 0 0 0 0.5}
+  - {t: 25, cmd: mag_anomaly 0 0 0}
+checks:
+  - {check: yaw_error_below, deg: 6}
+  - {check: est, key: mag_used, max: 0, from: "{t_on} + 0.2", to: 25}
+  - {check: est, key: mag_relearns, max: 0}                     # not mistaken for an offset
+  - {check: compass, name: SIM_MAG, key: cal_err, max: 0.01}
+  - {check: compass, name: SIM_MAG2, key: cal_err, max: 0.01}
+  - {check: est, key: mag_used, min: 1, from: 31}               # both trusted again
+  - {check: est, key: mag_incons, max: 0, from: 31}
+  - {check: alt_between, from: 8, to: 40, min: 2.0, max: 9}
+  - {check: failsafe, action: NONE}

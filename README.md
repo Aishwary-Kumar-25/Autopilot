@@ -152,6 +152,10 @@ Waypoint missions: plan and upload them in QGC's Plan view, set `FLTMODE` to 4
 (AUTO) and arm. Quads, rovers and boats fly takeoff, waypoints, RTL and land, and
 RC loss or a low battery returns home. See [docs/MISSIONS.md](docs/MISSIONS.md).
 
+Compasses: two are cross-checked against each other, the Earth field and the gyro;
+a disturbed one is dropped at once, the other takes over, and its new offset is
+learned in flight and saved to `COMPASS_OFS_*`. See [docs/COMPASS.md](docs/COMPASS.md).
+
 ### 5. Test without hardware: scenarios, datasets, ROS 2 and Gazebo
 ```bash
 pip install pyyaml

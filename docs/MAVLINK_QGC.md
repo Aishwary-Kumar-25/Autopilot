@@ -117,6 +117,7 @@ Safety rules:
 | UAV_ROTORS / ROV_THRUSTERS | int | frame size (disarmed only) |
 | FLTMODE | int | flight mode 0..6 (names per vehicle, see `comms/vehicle_params.hpp`) |
 | FS_RTL, WP_SPEED, WP_SPEED_GND, WP_RADIUS, RTL_ALT, LAND_SPEED, WPNAV_POS_P, WPNAV_VEL_P/I | | missions and RTL, see [MISSIONS.md](MISSIONS.md) |
+| COMPASS_OFS_X/Y/Z, COMPASS2_OFS_X/Y/Z, COMPASS_LEARN | float G / int | compass hard-iron offsets (learned in flight, saved after disarm) and learning on/off, see [COMPASS.md](COMPASS.md) |
 | FS_RC_TIMEOUT | int ms | RC-loss failsafe delay |
 | FS_BATT_LOW_V | float V | battery failsafe threshold (0 = off) |
 | MC_HOVER_THR | float | initial hover throttle (it keeps learning in flight) |

@@ -1,20 +1,32 @@
 name: quad_compass_interference
-description: A strong magnetic disturbance (power cable, steel roof) hits the compass. Roll and pitch must stay right.
+description: >
+  Two compasses (GPS mast + flight controller). Mid-hover a strong field that turns
+  with the vehicle (a power wire, a magnetised part) lands on compass 1. The firmware
+  must stop fusing it at once, fail over to compass 2, keep the heading right, then
+  learn compass 1's new offset in flight and take it back as a healthy backup.
 vehicle: quad
 mode: alt_hold
-duration: 30
+duration: 35
 vars:
   fault_t: [10, 15]
-  bx: [-0.3, 0.3]
+  bx: [0.15, 0.35]      # gauss, body frame (the Earth field here is 0.45 G)
   by: [-0.3, 0.3]
+  bz: [-0.1, 0.1]
 events:
   - {t: 1.0, cmd: sticks 0 0 0 0.5}
   - {t: 1.5, cmd: arm}
   - {t: 2.0, cmd: sticks 0 0 0 0.85}
   - {t: 6.0, cmd: sticks 0 0 0 0.5}
-  - {t: "{fault_t}", cmd: "mag_interference {bx} {by} 0"}
+  - {t: "{fault_t}", cmd: "mag_interference {bx} {by} {bz}"}
 checks:
+  - {check: yaw_error_below, deg: 3}                                 # heading never follows the bad compass
   - {check: tilt_error_below, deg: 6}
-  - {check: alt_between, from: 8, to: 30, min: 2.0, max: 9}
+  - {check: active_sensor, sensor: mag, name: SIM_MAG2, by: "{fault_t} + 1"}
+  - {check: est, key: mag_incons, min: 1, max: 1, any: true, by: "{fault_t} + 1"}
+  - {check: est, key: mag_relearns, min: 1, any: true, by: "{fault_t} + 12"}
+  - {check: compass, name: SIM_MAG, key: cal_err, max: 0.02, from: "{fault_t} + 12"}   # offset learned
+  - {check: est, key: mag_incons, max: 0, from: "{fault_t} + 15"}   # compass 1 trusted again
+  - {check: compass, name: SIM_MAG2, key: relearns, max: 0}         # the good one left alone
+  - {check: alt_between, from: 8, to: 35, min: 2.0, max: 9}
   - {check: max_tilt_below, deg: 25}
   - {check: failsafe, action: NONE}

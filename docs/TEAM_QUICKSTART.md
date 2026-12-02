@@ -8,8 +8,9 @@ the ROS install). The details are in [ROS2_SIMULATOR.md](ROS2_SIMULATOR.md).
 
 - `autopilot_sitl`: the real firmware (estimator, controllers, mixer, failsafes) with
   simulated sensors and a simple physics model of a quad, hexa, rover, boat or ROV.
-- 21 scenario files: GPS loss, two kinds of GPS spoofing, IMU/baro/compass faults,
-  gyro faults caught by the backup attitude estimator, wind gusts, RC loss, motor
+- 21 scenario files: GPS loss, two kinds of GPS spoofing, IMU/baro faults, gyro
+  faults caught by the backup attitude estimator, compass interference (two
+  compasses, in-flight recalibration), wind gusts, RC loss, motor
   failure, missions, rover, boat, sub, vehicle switch. Each one
   says what happens and what must hold, and prints PASS/FAIL.
 - A ROS 2 package that publishes everything as ROS topics, shows it in RViz,

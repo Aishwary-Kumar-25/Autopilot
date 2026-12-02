@@ -1,0 +1,32 @@
+name: rover_compass_interference
+description: >
+  A rover drives a 15 m square mission. Halfway round the first leg, compass 1 picks
+  up a strong field that turns with the rover (a motor cable rerouted next to it).
+  The rover must not swerve: it switches to compass 2, relearns compass 1's offset
+  while driving, completes the mission and stops at home.
+vehicle: rover
+duration: 60
+vars:
+  fault_t: [6, 9]
+  bx: [-0.3, 0.3]
+  by: {choice: [0.2, -0.25, 0.3, -0.2]}
+setup:
+  - mission clear
+  - mission speed 2
+  - mission wp 15 0 0
+  - mission wp 15 15 0
+  - mission wp 0 15 0
+  - mission rtl
+events:
+  - {t: 1.0, cmd: rc off}
+  - {t: 3.0, cmd: mode auto}
+  - {t: 3.5, cmd: arm}
+  - {t: "{fault_t}", cmd: "mag_interference {bx} {by} 0"}
+checks:
+  - {check: yaw_error_below, deg: 4}
+  - {check: active_sensor, sensor: mag, name: SIM_MAG2, by: "{fault_t} + 1"}
+  - {check: est, key: mag_relearns, min: 1, any: true, by: "{fault_t} + 15"}
+  - {check: compass, name: SIM_MAG, key: cal_err, max: 0.02, from: "{fault_t} + 15"}
+  - {check: mission_state, state: COMPLETE, by: 58}
+  - {check: near, n: 0, e: 0, m: 3.0, at: 59}
+  - {check: failsafe, action: NONE}

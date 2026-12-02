@@ -96,6 +96,7 @@ void usage(const char* argv0) {
         "  --bridge-any        accept bridge clients from other machines (default: this PC only)\n"
         "  --speedup X         run X times faster than real time; 0 = as fast as possible (default 1)\n"
         "  --seed N            sensor-noise random seed (default 42)\n"
+        "  --compasses N       simulated compasses, 1 or 2 (default 2: GPS mast + flight controller)\n"
         "\n"
         "External physics (Gazebo + ardupilot_gazebo, or any ArduPilot-JSON simulator):\n"
         "  --physics json[:HOST:PORT]  lock-step with the simulator (default 127.0.0.1:9002)\n"
@@ -126,6 +127,7 @@ int main(int argc, char** argv) {
     bool bridge_any = false;
     double speedup = 1.0;
     unsigned seed = 42;
+    int compasses = 2;
     bool json_physics = false;
     sim::JsonPhysics::Config json_cfg;
     json_cfg.pwm_min = 1100;
@@ -192,6 +194,9 @@ int main(int argc, char** argv) {
             bridge_any = true;
         } else if (a == "--speedup") {
             speedup = std::fmax(0.0, std::atof(next()));
+        } else if (a == "--compasses") {
+            compasses = std::atoi(next());
+            if (compasses < 1 || compasses > 2) { usage(argv[0]); return 2; }
         } else if (a == "--seed") {
             seed = static_cast<unsigned>(std::strtoul(next(), nullptr, 10));
         } else if (a == "--physics") {
@@ -252,12 +257,18 @@ int main(int argc, char** argv) {
     sens.imu[0] = std::make_shared<sim::SimIMU>(&ctx, "SIM_IMU0");
     sens.imu[1] = std::make_shared<sim::SimIMU>(&ctx, "SIM_IMU1");
     sens.baro = std::make_shared<sim::SimBaro>(&ctx);
-    sens.mag = std::make_shared<sim::SimCompass>(&ctx);
+    sens.mag = std::make_shared<sim::SimCompass>(&ctx, "SIM_MAG");
+    sens.mag->anomaly = &env.mag_anomaly;
+    if (compasses > 1) {
+        sens.mag2 = std::make_shared<sim::SimCompass>(&ctx, "SIM_MAG2");
+        sens.mag2->anomaly = &env.mag_anomaly;
+    }
     sens.gps = std::make_shared<sim::SimGPS>(&ctx);   // 10 Hz, 100 ms latency
     sm->register_sensor(sens.imu[0]);
     sm->register_sensor(sens.imu[1]);
     sm->register_sensor(sens.baro);
     sm->register_sensor(sens.mag);
+    if (sens.mag2) sm->register_sensor(sens.mag2);
     sm->register_sensor(sens.gps);
     sim::SimBattery battery;
     if (bridge_port >= 0) {

@@ -391,8 +391,10 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
             for (auto* i : t) i->set_fault(f);
         } else if (which == "baro") {
             _s.baro->set_fault(f);
-        } else if (which == "mag" || which == "compass") {
+        } else if (which == "mag" || which == "compass" || which == "mag1") {
             _s.mag->set_fault(f);
+        } else if (which == "mag2" && _s.mag2) {
+            _s.mag2->set_fault(f);
         } else if (which == "gps") {
             _s.gps->set_fault(f);
         } else {
@@ -413,7 +415,21 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         return true;
     }
     if (cmd == "gps_vel_offset") { if (!read_v3(_s.gps->vel_offset)) { msg = "usage: gps_vel_offset n e d"; return false; } return true; }
-    if (cmd == "mag_interference") { if (!read_v3(_s.mag->interference)) { msg = "usage: mag_interference x y z (gauss)"; return false; } return true; }
+    if (cmd == "mag_interference" || cmd == "mag1_interference") {
+        // Body-frame field on compass 1 (turns with the vehicle: a hard-iron offset).
+        if (!read_v3(_s.mag->interference)) { msg = "usage: mag_interference x y z (gauss, body)"; return false; }
+        return true;
+    }
+    if (cmd == "mag2_interference") {
+        if (!_s.mag2) { msg = "no second compass (--compasses 1)"; return false; }
+        if (!read_v3(_s.mag2->interference)) { msg = "usage: mag2_interference x y z (gauss, body)"; return false; }
+        return true;
+    }
+    if (cmd == "mag_anomaly") {
+        // Ground-fixed field (steel structure, power line): every compass sees it, it does not turn with the vehicle.
+        if (!read_v3(_env.mag_anomaly)) { msg = "usage: mag_anomaly n e d (gauss, NED)"; return false; }
+        return true;
+    }
     if (cmd == "baro_offset") { if (!(in >> _s.baro->offset_m)) { msg = "usage: baro_offset metres"; return false; } return true; }
     if (cmd == "baro_noise") { if (!(in >> _s.baro->noise_m)) { msg = "usage: baro_noise metres"; return false; } return true; }
     if (cmd == "gps_noise") {
@@ -509,6 +525,9 @@ std::string SimBridge::active_faults() const {
     if (_s.baro->offset_m != 0) add("baro:offset");
     if (_s.mag->fault() != Fault::NONE) add(std::string("mag:") + fault_name(_s.mag->fault()));
     if (_s.mag->interference.norm() > 0) add("mag:interference");
+    if (_s.mag2 && _s.mag2->fault() != Fault::NONE) add(std::string("mag2:") + fault_name(_s.mag2->fault()));
+    if (_s.mag2 && _s.mag2->interference.norm() > 0) add("mag2:interference");
+    if (_env.mag_anomaly.norm() > 0) add("mag:anomaly");
     if (_s.gps->fault() != Fault::NONE) add(std::string("gps:") + fault_name(_s.gps->fault()));
     if (_s.gps->pos_offset.norm() > 0 || _s.gps->vel_offset.norm() > 0 || _s.gps->drag_accel.norm() > 0) add("gps:spoof");
     for (int i = 0; i < 16; ++i) {
@@ -597,6 +616,10 @@ void SimBridge::send_telemetry() {
         j.key("backup_imu"); j.str(fu->backup_imu() ? fu->backup_imu()->name() : "");
         j.key("att_switches"); j.num(fu->estimator_switches());
     }
+
+    j.key("mag_used"); j.num(st.mag_in_use ? 1 : 0);
+    j.key("mag_incons"); j.num(st.mag_inconsistent);
+    j.key("mag_relearns"); j.num(st.mag_relearns);
     j.end_obj();
 
     // Raw sensor readings, exactly what the firmware's drivers handed to the estimator.
@@ -617,6 +640,33 @@ void SimBridge::send_telemetry() {
     j.key("pressure"); j.num(_s.baro->get_pressure_pa());
     j.end_obj();
     j.key("mag"); j.v3f(_s.mag->get_field_gauss());
+    if (_s.mag2) { j.key("mag2"); j.v3f(_s.mag2->get_field_gauss()); }
+    // Per compass: the firmware's checks and learning, and (sim truth) the calibration
+    // error still left: injected interference minus the offset the firmware applied.
+    if (auto* fu = _vm.get_fusion()) {
+        const auto& cm = fu->compass_monitor();
+        j.key("compass");
+        j.begin_arr();
+        for (int i = 0; i < cm.count(); ++i) {
+            const auto& cs = cm.status(i);
+            const SimCompass* sc = _s.mag.get() == cs.sensor ? _s.mag.get() : (_s.mag2.get() == cs.sensor ? _s.mag2.get() : nullptr);
+            j.begin_obj();
+            j.key("name"); j.str(cs.sensor ? cs.sensor->name() : "");
+            j.key("ok"); j.num(cs.sample_ok ? 1 : 0);
+            j.key("incons"); j.num(cs.inconsistent ? 1 : 0);
+            j.key("ratio"); j.num(cs.field_ratio);
+            j.key("dip_err"); j.num(cs.dip_err_deg);
+            j.key("hdg_innov"); j.num(cs.heading_innov_deg);
+            j.key("pair_err"); j.num(cs.pair_err_deg);
+            j.key("learned"); j.v3f(cs.learned_offset);
+            j.key("learned_std"); j.v3f(cs.offset_std);
+            j.key("relearns"); j.num(cs.relearns);
+            j.key("offset"); j.v3f(cs.sensor->get_cal_offset());
+            if (sc) { j.key("cal_err"); j.num(sc->calibration_error().length()); }
+            j.end_obj();
+        }
+        j.end_arr();
+    }
     const auto& g = _s.gps->get_data();
     j.key("gps");
     j.begin_obj();

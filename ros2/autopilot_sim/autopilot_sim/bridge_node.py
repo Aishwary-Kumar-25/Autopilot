@@ -12,7 +12,8 @@ everything in ROS conventions (REP 103: ENU world "map", FLU body "base_link"):
   /autopilot/gps/vel           geometry_msgs/TwistStamped (ENU)
   /autopilot/baro              sensor_msgs/FluidPressure
   /autopilot/baro/altitude     std_msgs/Float64
-  /autopilot/mag               sensor_msgs/MagneticField (tesla, FLU)
+  /autopilot/mag               sensor_msgs/MagneticField (tesla, FLU)  compass 1
+  /autopilot/mag2              sensor_msgs/MagneticField (tesla, FLU)  compass 2 (when simulated)
   /autopilot/battery           sensor_msgs/BatteryState
   /autopilot/pwm               std_msgs/UInt16MultiArray  outputs to ESCs / servos (us)
   /autopilot/state             std_msgs/String       JSON: armed, mode, failsafe, faults, active sensors
@@ -140,6 +141,7 @@ class AutopilotBridge(Node):
         self.p_baro = pub(FluidPressure, "/autopilot/baro", 10)
         self.p_balt = pub(Float64, "/autopilot/baro/altitude", 10)
         self.p_mag = pub(MagneticField, "/autopilot/mag", 10)
+        self.p_mag2 = pub(MagneticField, "/autopilot/mag2", 10)
         self.p_bat = pub(BatteryState, "/autopilot/battery", 10)
         self.p_pwm = pub(UInt16MultiArray, "/autopilot/pwm", 10)
         self.p_state = pub(String, "/autopilot/state", 10)
@@ -293,12 +295,15 @@ class AutopilotBridge(Node):
         self.p_baro.publish(bp)
         self.p_balt.publish(Float64(data=_f(m["baro"]["alt"])))
 
-        mg = MagneticField()
-        mg.header.stamp = st
-        mg.header.frame_id = self.base
-        f = frames.frd_to_flu(m["mag"])
-        mg.magnetic_field.x, mg.magnetic_field.y, mg.magnetic_field.z = (_f(v) * 1e-4 for v in f)  # gauss -> T
-        self.p_mag.publish(mg)
+        for key, publisher in (("mag", self.p_mag), ("mag2", self.p_mag2)):
+            if key not in m:
+                continue
+            mg = MagneticField()
+            mg.header.stamp = st
+            mg.header.frame_id = self.base
+            f = frames.frd_to_flu(m[key])
+            mg.magnetic_field.x, mg.magnetic_field.y, mg.magnetic_field.z = (_f(v) * 1e-4 for v in f)  # gauss -> T
+            publisher.publish(mg)
 
         b = BatteryState()
         b.header.stamp = st
@@ -429,6 +434,18 @@ class AutopilotBridge(Node):
                     KeyValue(key="referee_rate_err", value="%.3f / %.3f" % (_f(est.get("rate_err_primary")),
                                                                            _f(est.get("rate_err_backup"))))]
         arr.status.append(s)
+        # Compass cross-checks and in-flight offset learning (docs/COMPASS.md).
+        for c in m.get("compass", []):
+            s = DiagnosticStatus()
+            s.name = "autopilot/compass/" + c.get("name", "?")
+            s.hardware_id = c.get("name", "?")
+            bad = _truthy(c.get("incons"))
+            s.level = DiagnosticStatus.WARN if bad else DiagnosticStatus.OK
+            s.message = ("inconsistent: not used, learning its offset" if bad else "consistent") + (
+                ", offsets relearned %s time(s)" % c.get("relearns") if _f(c.get("relearns")) > 0 else "")
+            s.values = [KeyValue(key=k, value="%.3f" % _f(c.get(k))) for k in ("ratio", "dip_err", "hdg_innov", "pair_err")]
+            s.values.append(KeyValue(key="offset", value=" ".join("%.3f" % _f(v) for v in c.get("offset", []))))
+            arr.status.append(s)
         return arr
 
 

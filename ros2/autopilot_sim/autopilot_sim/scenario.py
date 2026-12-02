@@ -395,6 +395,33 @@ def _c_mode(tel, c):
                         else "never in mode %s (seen: %s)" % (want, ",".join(seen)))
 
 
+def _compass(m, name):
+    for c in m.get("compass", []):
+        if c.get("name") == name:
+            return c
+    return None
+
+
+def _c_compass(tel, c):
+    """A per-compass value (telemetry compass[name].<key>, e.g. cal_err, relearns, incons)
+    within min..max over the window, or with at: the sample nearest that time."""
+    name, key = c["name"], c["key"]
+    lo, hi = float(c.get("min", -1e18)), float(c.get("max", 1e18))
+    if "at" in c:
+        at = float(c["at"])
+        w = [min(tel, key=lambda x: abs(x["t"] - at))] if tel else []
+    else:
+        w = _window(tel, c, default_to=c.get("by"))
+    vals = [(m["t"], _compass(m, name)) for m in w]
+    vals = [(t, float(d[key])) for t, d in vals if d is not None and key in d]
+    if not vals:
+        return False, "no %s.%s in window" % (name, key)
+    rng = "%s..%s" % (c.get("min", "-"), c.get("max", "-"))
+    bad = [(t, v) for t, v in vals if not (lo <= v <= hi)]
+    return not bad, ("%s.%s stayed in %s (last %.4g)" % (name, key, rng, vals[-1][1]) if not bad
+                     else "%s.%s = %.4g at t=%.2f (allowed %s)" % (name, key, bad[0][1], bad[0][0], rng))
+
+
 CHECKS = {
     "reached_alt": _c_reached_alt,               # min, by
     "alt_between": _c_alt_between,               # from, to, min, max   (true altitude, m)
@@ -418,6 +445,7 @@ CHECKS = {
     "mission_state": _c_mission_state,           # state NOT_STARTED|ACTIVE|PAUSED|COMPLETE, [from], by
     "mission_seq": _c_mission_seq,               # min (0-based item), by
     "mode": _c_mode,                             # name (e.g. RTL, LAND), from, to/by
+    "compass": _c_compass,                       # name (SIM_MAG|SIM_MAG2), key, min, max, from, to/by | at
 }
 
 

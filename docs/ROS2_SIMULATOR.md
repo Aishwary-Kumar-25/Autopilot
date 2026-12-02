@@ -119,7 +119,10 @@ PASS  quad_hover                           2001 samples
 | `quad_gyro_drift_no_gps` | quad | The same, with the GPS already lost | the compass rate check catches it; same limits |
 | `quad_imu_gyro_offset` | quad | IMU0's gyro jumps 46 °/s; both IMUs are marked DEGRADED | backup within 1 s, keeps hovering (this used to stop the motors) |
 | `quad_baro_failure` | quad | Barometer dies in ALT_HOLD | GPS altitude takes over, altitude held within 2-7 m |
-| `quad_compass_interference` | quad | Strong magnetic disturbance | roll/pitch unaffected |
+| `quad_compass_interference` | quad | Strong field on compass 1 of 2 (turns with the vehicle) | heading error < 3°, fails over to compass 2, relearns compass 1's offset in flight and takes it back |
+| `quad_compass_single` | quad | The only compass is disturbed, then the pilot yaws round | heading holds on the gyro, offset learned after the turn, compass fused again |
+| `quad_compass_anomaly` | quad | Ground-fixed field (steel structure) on both compasses | both ignored while it lasts, no offset learned, both back afterwards |
+| `rover_compass_interference` | rover | Compass 1 disturbed during a square mission | no swerve, failover, relearned, mission completed |
 | `quad_wind_gust` | quad | 6 m/s gust for 5 s | estimate and altitude hold up |
 | `quad_rc_loss` | quad | Radio link lost | failsafe LAND, soft touchdown, disarm |
 | `quad_motor_failure` | quad | One motor dies | FC detects the motor, lands without flipping |
@@ -286,10 +289,12 @@ simulated time t.
 | `mission clear\|takeoff ALT\|wp N E ALT [HOLD_S]\|speed MPS\|rtl\|land [N E]\|start` | build a mission in metres north/east of the simulated home (each command appends one item, validated like a GCS upload); `start` = mode AUTO |
 | `vehicle quad\|rover\|boat\|sub`, `frame <n>` | switch vehicle type or frame (while disarmed) |
 | `sticks r p y t [f l]`, `rc off\|on\|release` | pilot input; `rc off` simulates losing the radio |
-| `fault imu0\|imu1\|imu\|baro\|mag\|gps none\|dropout\|stuck\|nan\|gyro_offset` | sensor faults |
+| `fault imu0\|imu1\|imu\|baro\|mag\|mag2\|gps none\|dropout\|stuck\|nan\|gyro_offset` | sensor faults |
 | `gps_offset n e d`, `gps_vel_offset n e d` | GPS error or spoofing (m, m/s) |
 | `gps_drag a_n a_e [max]` | slow spoofer: the fake GPS velocity grows at a m/s² up to max m/s (default 5) |
-| `mag_interference x y z`, `baro_offset m` | compass disturbance (gauss), baro drift |
+| `mag_interference x y z`, `mag2_interference x y z` | body-frame field on compass 1 / 2 (gauss): turns with the vehicle, like a hard-iron offset |
+| `mag_anomaly n e d` | ground-fixed field every compass sees (gauss, NED), e.g. a steel structure |
+| `baro_offset m` | baro drift |
 | `gyro_bias imu x y z`, `accel_noise imu sd` | residual gyro bias (rad/s), vibration (m/s²) |
 | `vibration imu amp [h2]` | motor vibration on the gyro: rad/s per axis at hover RPM, at each motor's rotation rate (optional 2nd harmonic ratio) |
 | `max_rpm rpm` | motor RPM at full thrust (prop size: sets the vibration frequency and the ESC telemetry) |
@@ -301,7 +306,7 @@ simulated time t.
 | `quit` | stop the SITL |
 
 The `autopilot_sitl` options for this are `--bridge PORT`, `--bridge-rate HZ`,
-`--speedup X`, `--seed N`, `--gcs off`, `--physics json[:HOST:PORT]` and
+`--speedup X`, `--seed N`, `--compasses 1|2` (default 2), `--gcs off`, `--physics json[:HOST:PORT]` and
 `--json-pwm MIN:MAX`. See `autopilot_sitl --help`.
 
 Flow control: a client can send `seen <t>` (the newest telemetry time it has
@@ -351,7 +356,8 @@ scenario runner:
 `ros2 run autopilot_sim run_scenarios quad_hover --sitl-args "--physics json" --jobs 1`.
 
 Results with the Gazebo iris (headless, Gazebo Harmonic 8, ardupilot_gazebo):
-`quad_hover`, `quad_imu_failover`, `quad_rc_loss` and `quad_compass_interference`
+`quad_hover`, `quad_imu_failover`, `quad_rc_loss` and `quad_compass_interference` (its
+older, roll/pitch-only version; the compass scenarios have not been re-run in Gazebo)
 pass. Two miss limits that were set for the built-in quad: `quad_gps_loss`
 (tilt estimate error 7.4° against a 6° limit) and `quad_motor_failure`
 (touchdown at 3.9 m/s against 3 m/s; the iris is heavier). Those are
@@ -436,9 +442,10 @@ Fixed in this commit, each with a regression test in `tests/test_sim_found_bugs.
    `tests/test_gps_consistency.cpp` (also three gusts that must not trigger it).
    Limits: multirotors only (the drag model needs rotor drag); a spoofer slower
    than about 0.3 m/s² stays below the threshold (its tilt error is under 2°);
-   a compass that is badly wrong (more than about 150°) also makes GPS tilt
-   aiding wrong, and that is flagged the same way (seen in 4 of 30 runs of
-   `quad_compass_interference` with the strongest interference).
+   a compass that is badly wrong (more than about 150°) used to make GPS tilt
+   aiding wrong too, and that was flagged the same way; since the compass
+   cross-checks ([COMPASS.md](COMPASS.md)) a disturbed compass is no longer
+   fused, and 120 compass-scenario runs raise no GPS alarm.
 
 Not false alarms: 300 randomized runs of all scenarios show no GPS glitch or
 spoof alarm except in the two spoofing scenarios, and the C++ test flies

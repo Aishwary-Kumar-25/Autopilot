@@ -35,6 +35,7 @@ namespace sim {
 /** Simulated environment and pilot input the bridge can change. */
 struct SimEnv {
     V3 wind;                       // NED, m/s (multirotor)
+    V3 mag_anomaly;                // NED, gauss: ground-fixed magnetic disturbance every compass sees
     V3 current;                    // NED, m/s (boat)
     double motor_health[16];       // per output, 1 = healthy, 0 = dead
     double quad_mass{0.0};         // 0 = model default
@@ -53,7 +54,8 @@ public:
     struct Sensors {
         std::shared_ptr<SimIMU> imu[2];
         std::shared_ptr<SimBaro> baro;
-        std::shared_ptr<SimCompass> mag;
+        std::shared_ptr<SimCompass> mag;    // compass 1 (GPS mast)
+        std::shared_ptr<SimCompass> mag2;   // compass 2 (inside the flight controller), may be null
         std::shared_ptr<SimGPS> gps;
     };
 
