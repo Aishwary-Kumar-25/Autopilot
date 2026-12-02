@@ -1,0 +1,30 @@
+name: quad_vibration_notch
+description: Motor vibration on the gyro (10-inch props, ~70 Hz at hover) goes straight into the motors. Halfway through, the RPM-tracking gyro notch is switched on from ESC telemetry and must take most of it out without costing phase margin.
+vehicle: quad
+mode: alt_hold
+duration: 30
+sitl_args: [--esc-telemetry]
+vars:
+  vib: [0.2, 0.4]          # rad/s per axis at hover
+  wind_n: [-2, 2]
+  wind_e: [-2, 2]
+setup:
+  - max_rpm 6000
+  - vibration imu {vib}
+  - wind {wind_n} {wind_e} 0
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: 14.0, cmd: param GYRO_HNTCH_EN 1}    # notch on, in flight
+  - {t: 26.0, cmd: sticks 0 0 0 0.15}
+checks:
+  - {check: value, key: filters.pwm_jitter, from: 8, to: 14, min: 35, mean: true}    # unfiltered: vibration on the motors
+  - {check: value, key: filters.pwm_jitter, from: 15, to: 25, max: 25, mean: true}   # notch: most of it gone
+  - {check: value, key: filters.notch_hz.1, from: 15, to: 25, min: 55, max: 90}      # tracking ~70 Hz from the ESCs
+  - {check: value, key: filters.lag_deg, from: 15, to: 25, max: 30}
+  - {check: alt_between, from: 9, to: 25, min: 2.5, max: 9}
+  - {check: max_tilt_below, deg: 20}
+  - {check: failsafe, action: NONE}
+  - {check: est, key: gps_glitches, max: 0}

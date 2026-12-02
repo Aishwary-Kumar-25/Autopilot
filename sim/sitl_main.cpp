@@ -284,6 +284,7 @@ int main(int argc, char** argv) {
     }
     comms::ParamStore params;
     comms::register_vehicle_params(params, vm);
+    if (bridge) bridge->set_params(&params);
 
     // ---- saved settings (the SITL's "flash") ----
     std::unique_ptr<hal::FileStorage> storage;

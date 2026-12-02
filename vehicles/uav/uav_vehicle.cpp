@@ -207,22 +207,38 @@ void UAVVehicle::on_disarm() {
 }
 
 void UAVVehicle::set_gyro_filters(float lpf_hz, float notch_hz, float notch_bw_hz, float sample_hz) {
-    for (int i = 0; i < 3; ++i) {
-        if (lpf_hz > 0.0f) _gyro_lpf[i].set_lowpass(lpf_hz, sample_hz); else _gyro_lpf[i].set_passthrough();
-        if (notch_hz > 0.0f) _gyro_notch[i].set_notch(notch_hz, notch_bw_hz, sample_hz); else _gyro_notch[i].set_passthrough();
-    }
+    control::GyroFilterBank::Config c = _gyro_filters.config();
+    c.lpf_hz = lpf_hz;
+    c.notch_hz = notch_hz;
+    c.notch_bw_hz = notch_bw_hz;
+    c.sample_hz = sample_hz;
+    _gyro_filters.configure(c);
 }
 
-math::Vector3f UAVVehicle::filtered_rates() {
-    const auto& w = get_state().angular_velocity;
-    return math::Vector3f(_gyro_lpf[0].apply(_gyro_notch[0].apply(w.x)),
-                          _gyro_lpf[1].apply(_gyro_notch[1].apply(w.y)),
-                          _gyro_lpf[2].apply(_gyro_notch[2].apply(w.z)));
+math::Vector3f UAVVehicle::filtered_rates(float dt) {
+    if (_gyro_filters.config().hnotch_enable) {
+        const uint8_t n = _matrix_mixer ? _matrix_mixer->get_num_channels() : 0;
+        _gyro_filters.update_motor_frequency(_motor_fdi.mean_esc_rpm(n, now_ms()), _last_throttle, _hover_throttle);
+    }
+    const math::Vector3f out = _gyro_filters.apply(get_state().angular_velocity, dt);
+    const auto& st = _gyro_filters.status();
+    // Tell the GCS when the budget forced a change (at most every 10 s: an RPM notch can
+    // cross the limit back and forth while the throttle moves).
+    if (st.clamp_events != _gyro_clamp_events_reported &&
+        (_gyro_clamp_warn_ms == 0 || now_ms() - _gyro_clamp_warn_ms >= 10000)) {
+        _gyro_clamp_events_reported = st.clamp_events;
+        _gyro_clamp_warn_ms = now_ms() ? now_ms() : 1;
+        char t[51];
+        std::snprintf(t, sizeof(t), "Gyro filters limited: lag %.0f>%.0f deg", static_cast<double>(st.unclamped_lag_deg),
+                      static_cast<double>(_gyro_filters.config().max_lag_deg));
+        post_event(4 /* WARNING */, t);
+    }
+    return out;
 }
 
 void UAVVehicle::run_attitude(float target_roll, float target_pitch, float target_yaw_rate, float dt, bool integrate) {
     const auto& state = get_state();
-    const math::Vector3f rates = filtered_rates();
+    const math::Vector3f rates = filtered_rates(dt);
     // Angle error -> desired body rate (P only), rate error -> torque demand (PID)
     const float desired_roll_rate = _roll_angle_pid.update(target_roll, state.euler_rad.x, dt, integrate);
     const float desired_pitch_rate = _pitch_angle_pid.update(target_pitch, state.euler_rad.y, dt, integrate);

@@ -54,7 +54,7 @@ What you should see:
 
 ```
 == 2/4 Unit and SITL tests (C++)
-100% tests passed, 0 tests failed out of 20
+100% tests passed, 0 tests failed out of 23
 == 3/4 Scenario suite: every scenario once, nominal values
 PASS  boat_current                         1501 samples
 ...

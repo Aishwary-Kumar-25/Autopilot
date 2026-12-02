@@ -82,6 +82,12 @@ public:
     int update(const ActuatorMatrixMixer& mixer, const math::Vector3f& gyro, float collective, float dt, bool flying,
                uint32_t now_ms);
 
+    /**
+     * Mean RPM of the motors (channels 0..n-1) whose telemetry is fresh and that
+     * are turning (> esc_min_rpm); 0 when none is. Feeds the harmonic gyro notch.
+     */
+    float mean_esc_rpm(uint8_t n, uint32_t now_ms) const;
+
     Cause last_cause() const { return _last_cause; }
     /** Filtered angular acceleration (rad/s^2), for logging. */
     const math::Vector3f& angular_accel() const { return _alpha; }

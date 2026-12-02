@@ -32,6 +32,19 @@ void MotorFailureDetector::report_esc_rpm(uint8_t channel, float rpm, uint32_t n
     _esc_ms[channel] = now_ms == 0 ? 1 : now_ms;
 }
 
+float MotorFailureDetector::mean_esc_rpm(uint8_t n, uint32_t now_ms) const {
+    float sum = 0.0f;
+    int k = 0;
+    for (uint8_t i = 0; i < n && i < N; ++i) {
+        const bool fresh = _esc_ms[i] != 0 && now_ms - _esc_ms[i] <= _cfg.esc_timeout_ms;
+        if (fresh && _esc_rpm[i] > _cfg.esc_min_rpm) {
+            sum += _esc_rpm[i];
+            ++k;
+        }
+    }
+    return k ? sum / static_cast<float>(k) : 0.0f;
+}
+
 int MotorFailureDetector::update(const ActuatorMatrixMixer& mixer, const math::Vector3f& gyro, float collective,
                                  float dt, bool flying, uint32_t now_ms) {
     if (!(dt > 0.0f)) return -1;

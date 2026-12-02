@@ -316,6 +316,35 @@ def _c_est(tel, c):
                      else "est.%s = %g at t=%.2f (allowed %s)" % (key, bad[0][1], bad[0][0], rng))
 
 
+def _path_value(m, path):
+    v = m
+    for part in str(path).split("."):
+        v = v[int(part)] if isinstance(v, list) else v[part]
+    return float(v)
+
+
+def _c_value(tel, c):
+    """Any telemetry field by dotted path (e.g. filters.pwm_jitter, filters.notch_hz.1)
+    within min..max: every sample in the window, or with any: true at least one."""
+    path = c["key"]
+    w = _window(tel, c, default_to=c.get("by"))
+    lo, hi = float(c.get("min", -1e18)), float(c.get("max", 1e18))
+    vals = [(m["t"], _path_value(m, path)) for m in w]
+    if not vals:
+        return False, "no data in window"
+    rng = "%s..%s" % (c.get("min", "-"), c.get("max", "-"))
+    ok_t = [t for t, v in vals if lo <= v <= hi]
+    if c.get("any"):
+        return bool(ok_t), ("%s in %s from t=%.2f" % (path, rng, ok_t[0]) if ok_t
+                            else "%s never in %s (last %g)" % (path, rng, vals[-1][1]))
+    if c.get("mean"):
+        avg = sum(v for _, v in vals) / len(vals)
+        return lo <= avg <= hi, "mean %s = %.3g over t=%g..%g (allowed %s)" % (path, avg, vals[0][0], vals[-1][0], rng)
+    bad = [(t, v) for t, v in vals if not (lo <= v <= hi)]
+    return not bad, ("%s stayed in %s" % (path, rng) if not bad
+                     else "%s = %g at t=%.2f (allowed %s)" % (path, bad[0][1], bad[0][0], rng))
+
+
 def _c_near(tel, c):
     """Horizontal distance (truth) from point n,e stays within m over the window,
     or with at: the sample nearest that time."""
@@ -384,6 +413,7 @@ CHECKS = {
     "heading_change": _c_heading_change,         # min_deg, max_deg, [direction right|left], from, to
     "touchdown_speed_below": _c_touchdown_speed_below,  # mps
     "est": _c_est,                               # key (est.<key>), min, max, from, to/by, [any]
+    "value": _c_value,                           # key (dotted telemetry path), min, max, from, to/by, [any|mean]
     "near": _c_near,                             # n, e, m, from, to | at  (horizontal, truth, m)
     "mission_state": _c_mission_state,           # state NOT_STARTED|ACTIVE|PAUSED|COMPLETE, [from], by
     "mission_seq": _c_mission_seq,               # min (0-based item), by

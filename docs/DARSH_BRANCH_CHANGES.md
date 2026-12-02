@@ -547,3 +547,28 @@ estimator change is a read-only getter (`AHRSInterface::get_origin()`).
   bridge `mission` command. The scenario runner now uses one process per SITL:
   with threads, a reader starved by the GIL dropped telemetry on long runs.
 - Not done: saving the mission to flash, geofence, rally points, GUIDED mode.
+
+---
+
+# Priority tiers and gyro notch filters with a lag limit (Kapil's ideas)
+
+Full write-up: [PRIORITY_AND_FILTERS.md](PRIORITY_AND_FILTERS.md).
+
+- **Priority tiers** (`system/priority.hpp`): CRITICAL / HIGH / NORMAL / LOW
+  for both scheduler tasks and pub/sub topics. The scheduler runs CRITICAL
+  tasks first, and lower tiers only in the slack before the next CRITICAL
+  deadline. Topics carry a deadline, and `TopicRegistry` counts misses per tier.
+  Under load (GCS bursts, logging, 150 ms flash writes), the flight-loop gap
+  drops from 152 ms to 4 ms and CRITICAL deadline misses drop from 16 to 0.
+- **Gyro filter bank** (`control/gyro_filter.hpp`): a static notch,
+  RPM-tracking harmonic notches (ESC telemetry or throttle) and a low-pass, with
+  the chain's phase lag at the rate-loop crossover clamped to `GYRO_LAG_MAX`.
+  It removes about 80 % of motor vibration from the motor outputs. A 3 Hz
+  low-pass that crashes the quad unclamped flies normally with the clamp.
+  `GYRO_*` parameters, all off by default.
+- Simulator: gyro vibration from the motors (`vibration`, `max_rpm`),
+  `param NAME VALUE`, filter and topic telemetry, a generic `value` check, and
+  scenarios `quad_vibration_notch` and `quad_gyro_lag_clamp`.
+- Tests: `test_gyro_filter` (44 checks) and `test_priority` (35 checks). ctest
+  passes 23/23, and the 20 scenarios pass 20/20.
+

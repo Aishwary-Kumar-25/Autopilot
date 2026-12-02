@@ -105,7 +105,7 @@ PASS  quad_gps_loss                        2001 samples
 PASS  quad_gps_spoof                       1751 samples
 PASS  quad_hover                           2001 samples
 ...
-18/18 passed in 6.5 s
+20/20 passed in 6.5 s
 ```
 
 | Scenario | Vehicle | What happens | What must hold |
@@ -128,6 +128,8 @@ PASS  quad_hover                           2001 samples
 | `quad_mission` | quad | Mission with no RC, in wind: takeoff 10 m, 20 m square, RTL | flies every item, holds 10 m, lands within 1.5 m of home, disarms |
 | `quad_rc_loss_rtl` | quad | Flown 25 m out, then RC lost in POS_HOLD | failsafe RTL: climbs to RTL_ALT, lands within 2 m of home |
 | `rover_mission` | rover | 15 m square mission at 2 m/s, then RTL | mission COMPLETE, stopped within 3 m of home |
+| `quad_vibration_notch` | quad | Motor vibration on the gyro (~70 Hz); RPM notch switched on in flight | vibration on the motors drops > 3x, notch tracks the ESC RPM, filter lag <= 30° |
+| `quad_gyro_lag_clamp` | quad | Gyro low-pass set to 1-6 Hz ("kill the vibration") | the lag budget raises the cut-off, lag <= 30°, flies doublets normally |
 
 ### Writing a scenario
 
@@ -157,7 +159,7 @@ checks:
 known_issue: optional; the scenario reports XFAIL instead of failing the suite
 ```
 
-Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejected, min: 1, any: true, by: 12}`), `reached_alt`, `alt_between`, `depth_between`, `tilt_error_below`,
+Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejected, min: 1, any: true, by: 12}`), `value` (any telemetry field by dotted path, e.g. `{check: value, key: filters.pwm_jitter, from: 15, to: 25, max: 25, mean: true}`; `any: true` or `mean: true` like `est`), `reached_alt`, `alt_between`, `depth_between`, `tilt_error_below`,
 `yaw_error_below`, `alt_error_below`, `max_tilt_below`, `failsafe`
 (`action: NONE|LAND|TERMINATE`, optional `reason`), `armed`, `disarmed_by`,
 `motor_failed`, `active_sensor`, `moved`, `speed_between`, `heading_change`
@@ -286,6 +288,9 @@ simulated time t.
 | `gps_drag a_n a_e [max]` | slow spoofer: the fake GPS velocity grows at a m/s² up to max m/s (default 5) |
 | `mag_interference x y z`, `baro_offset m` | compass disturbance (gauss), baro drift |
 | `gyro_bias imu x y z`, `accel_noise imu sd` | residual gyro bias (rad/s), vibration (m/s²) |
+| `vibration imu amp [h2]` | motor vibration on the gyro: rad/s per axis at hover RPM, at each motor's rotation rate (optional 2nd harmonic ratio) |
+| `max_rpm rpm` | motor RPM at full thrust (prop size: sets the vibration frequency and the ESC telemetry) |
+| `param NAME value` | set a firmware parameter, as from a ground station (e.g. `param GYRO_HNTCH_EN 1`) |
 | `gps_noise pos vel [alt]`, `baro_noise m` | sensor noise levels (m, m/s) |
 | `motor <n> <health>` | motor n (1-based): 0 = dead, 0.5 = damaged prop |
 | `wind n e d`, `current n e`, `mass kg`, `max_thrust N` | environment and airframe |

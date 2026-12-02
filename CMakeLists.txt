@@ -48,6 +48,7 @@ set(CORE_SOURCES
     control/failsafe.cpp
     control/actuator_matrix_mixer.cpp
     control/motor_failure_detector.cpp
+    control/gyro_filter.cpp
     vehicles/vehicle_base.cpp
     vehicles/uav/uav_vehicle.cpp
     vehicles/ugv/ugv_vehicle.cpp
@@ -148,7 +149,7 @@ if(BUILD_TESTS)
     add_test(NAME test_failsafe COMMAND test_failsafe)
 
     # Review fixes (darsh branch): vehicle safety, mixer, sensors/drivers, filters
-    foreach(t test_vehicle_safety test_mixer_saturation test_drivers test_filters_and_cal test_priority)
+    foreach(t test_vehicle_safety test_mixer_saturation test_drivers test_filters_and_cal test_gyro_filter test_priority)
         add_executable(${t} tests/${t}.cpp)
         target_link_libraries(${t} PRIVATE autopilot_core pthread)
         add_test(NAME ${t} COMMAND ${t})

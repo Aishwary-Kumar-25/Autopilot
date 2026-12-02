@@ -207,6 +207,17 @@ public:
     // Accelerometer noise, m/s^2 rms per sample (0.05 = clean bench; motor vibration on
     // a real frame after the chip's DLPF is more like 0.5-2).
     double accel_noise = 0.05;
+    /**
+     * Motor / prop vibration on the gyro, rad/s per axis at hover RPM (0 = off).
+     * Each motor shakes the frame at its rotation rate (prop imbalance), with
+     * amplitude growing with RPM^2; vibration_h2 adds the 2nd harmonic (blade
+     * pass of a 2-blade prop) relative to that. The gyro is sampled at the loop
+     * rate, so vibration above half that rate shows up at its alias frequency,
+     * exactly as it would on a real IMU read at that rate. Multirotor only.
+     */
+    double vibration = 0.0;
+    double vibration_h2 = 0.0;
+    double vibration_ref_rpm = 8400.0;   // hover RPM of the default quad
 
     bool update() override {
         if (_fault == Fault::DROPOUT) return false;      // bus silent: no new samples
@@ -218,6 +229,7 @@ public:
             _gyro = math::Vector3f(float(m.omega.x + _ctx->noise(0.004)), float(m.omega.y + _ctx->noise(0.004)),
                                    float(m.omega.z + _ctx->noise(0.004)));
             _gyro += gyro_bias;
+            add_vibration();
             if (_fault == Fault::GYRO_OFFSET) _gyro.x += 0.8f;
             if (_fault == Fault::NOT_A_NUMBER) _gyro.y = std::numeric_limits<float>::quiet_NaN();
         }
@@ -235,6 +247,29 @@ private:
     const char* _name;
     Fault _fault{Fault::NONE};
     math::Vector3f _accel{0, 0, -9.80665f}, _gyro{0, 0, 0}, _bias{0, 0, 0};
+    double _vib_phase[QuadModel::MAX_MOTORS]{};
+    uint64_t _vib_last_us{0};
+
+    void add_vibration() {
+        const uint64_t now = _ctx->time->micros();
+        const double dt = _vib_last_us ? (now - _vib_last_us) * 1e-6 : 0.0;
+        _vib_last_us = now;
+        const auto* q = dynamic_cast<const QuadModel*>(_ctx->model);
+        if (!q || vibration <= 0.0) return;
+        constexpr double TWO_PI = 6.283185307179586;
+        for (int i = 0; i < q->n_motors; ++i) {
+            const double rpm = q->rpm(i);
+            _vib_phase[i] = std::fmod(_vib_phase[i] + TWO_PI * rpm / 60.0 * dt, TWO_PI);
+            const double k = rpm / vibration_ref_rpm;
+            const double a = vibration * k * k;
+            const double p = _vib_phase[i] + 1.7 * i;   // motors are not in phase
+            const double h = std::sin(p) + vibration_h2 * std::sin(2.0 * p + 0.5);
+            const double hc = std::cos(p) + vibration_h2 * std::cos(2.0 * p + 0.5);
+            _gyro.x += float(a * h);
+            _gyro.y += float(a * hc);
+            _gyro.z += float(0.3 * a * h);
+        }
+    }
 };
 
 class SimBaro : public drivers::BarometerSensor {

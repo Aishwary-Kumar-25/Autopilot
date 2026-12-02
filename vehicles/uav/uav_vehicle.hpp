@@ -3,7 +3,7 @@
 #include "vehicles/vehicle_base.hpp"
 #include "uav_mixer.hpp"
 #include "math/pid.hpp"
-#include "math/biquad_filter.hpp"
+#include "control/gyro_filter.hpp"
 #include "control/motor_failure_detector.hpp"
 #include <algorithm>
 
@@ -100,9 +100,18 @@ public:
      * Optional rate-loop gyro filtering (both off by default):
      *  - lpf_hz   : 2-pole low-pass on the gyro used by the rate PIDs (0 = off)
      *  - notch_hz : notch at the motor/prop vibration frequency (0 = off)
-     * sample_hz is the rate step() is called at.
+     * sample_hz is the rate step() is called at (0 = take it from the loop dt).
+     * Shortcut for gyro_filters().configure(); the phase-lag budget applies.
      */
     void set_gyro_filters(float lpf_hz, float notch_hz, float notch_bw_hz, float sample_hz);
+    /**
+     * The whole rate-loop gyro filter chain: static notch, RPM-tracking harmonic
+     * notches and low-pass, held inside a phase-lag budget at the loop crossover
+     * (control/gyro_filter.hpp). The harmonic notch follows ESC telemetry
+     * (report_esc_rpm) or, without it, the throttle.
+     */
+    control::GyroFilterBank& gyro_filters() { return _gyro_filters; }
+    const control::GyroFilterBank& gyro_filters() const { return _gyro_filters; }
 
     /** Access one PID loop (gains are read with config(), changed with set_gains()). */
     math::PID& pid(UAVPid which) {
@@ -160,9 +169,10 @@ private:
     math::PID _altitude_pid;
     math::PID _velocity_z_pid;
 
-    math::BiquadFilter _gyro_lpf[3];
-    math::BiquadFilter _gyro_notch[3];
-    math::Vector3f filtered_rates();
+    control::GyroFilterBank _gyro_filters;
+    uint32_t _gyro_clamp_events_reported{0};
+    uint32_t _gyro_clamp_warn_ms{0};
+    math::Vector3f filtered_rates(float dt);
 
     control::MotorFailureDetector _motor_fdi;
     bool _motor_fdi_enabled{true};

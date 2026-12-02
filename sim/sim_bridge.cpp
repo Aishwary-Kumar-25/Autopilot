@@ -138,6 +138,11 @@ void SimBridge::apply_env() {
         quad->wind = _env.wind;
         if (_env.quad_mass > 0) quad->mass = _env.quad_mass;
         if (_env.quad_max_thrust > 0) quad->max_thrust = _env.quad_max_thrust;
+        if (_env.quad_max_rpm > 0) {
+            quad->max_rpm = _env.quad_max_rpm;
+            for (auto& imu : _s.imu)
+                if (imu) imu->vibration_ref_rpm = 0.7 * _env.quad_max_rpm;   // hover ~49 % thrust
+        }
         for (int i = 0; i < QuadModel::MAX_MOTORS; ++i) quad->motor_health[i] = _env.motor_health[i];
     }
     if (auto* boat = _world.as<BoatModel>()) boat->current = _env.current;
@@ -145,6 +150,12 @@ void SimBridge::apply_env() {
 
 void SimBridge::update(double t) {
     _t = t;
+    {
+        hal::PWMOutput* pwm = _vm.get_hal() ? _vm.get_hal()->get_pwm() : nullptr;
+        const double p = pwm && pwm->is_enabled() && _vm.get_active_actuator_count() > 0 ? pwm->get_channel(0) : 0.0;
+        if (_pwm_prev >= 0.0) { _jitter_sum += std::fabs(p - _pwm_prev); ++_jitter_n; }
+        _pwm_prev = p;
+    }
     // 1) everything that arrived
     char buf[2048];
     for (;;) {
@@ -411,6 +422,34 @@ bool SimBridge::execute(const std::string& line, std::string& msg) {
         if (in >> a) _s.gps->alt_noise = a;
         return true;
     }
+    if (cmd == "param") {
+        std::string name;
+        double v = 0.0;
+        if (!(in >> name >> v)) { msg = "usage: param NAME VALUE"; return false; }
+        if (!_params) { msg = "no parameter store"; return false; }
+        const auto r = _params->set(name.c_str(), static_cast<float>(v));
+        if (r == comms::ParamStore::SetResult::NOT_FOUND) { msg = "unknown parameter " + name; return false; }
+        if (r == comms::ParamStore::SetResult::OUT_OF_RANGE) { msg = name + " out of range"; return false; }
+        if (r == comms::ParamStore::SetResult::REJECTED) { msg = name + " refused now"; return false; }
+        return true;
+    }
+    if (cmd == "max_rpm") {
+        if (!(in >> _env.quad_max_rpm) || _env.quad_max_rpm < 0) { msg = "usage: max_rpm RPM (at full thrust)"; return false; }
+        apply_env();
+        return true;
+    }
+    if (cmd == "vibration") {
+        // vibration imu0|imu1|imu <rad/s at hover> [2nd harmonic ratio]
+        std::string which;
+        in >> which;
+        auto t = imu_targets(which);
+        if (t.empty()) { msg = "unknown imu " + which; return false; }
+        double a = 0.0, h2 = 0.0;
+        if (!(in >> a)) { msg = "usage: vibration imu0|imu1|imu amp_rad_s [h2_ratio]"; return false; }
+        in >> h2;
+        for (auto* i : t) { i->vibration = std::fmax(0.0, a); i->vibration_h2 = std::fmax(0.0, h2); }
+        return true;
+    }
     if (cmd == "gyro_bias" || cmd == "accel_noise") {
         std::string which;
         in >> which;
@@ -604,6 +643,31 @@ void SimBridge::send_telemetry() {
     j.key("sticks"); j.arr(rc, 6);
 
     auto* uav = dynamic_cast<vehicles::UAVVehicle*>(veh);
+    // Rate-loop gyro filters (multicopter) and how much vibration reaches the motors.
+    j.key("filters");
+    j.begin_obj();
+    j.key("pwm_jitter"); j.num(_jitter_n ? _jitter_sum / _jitter_n : 0.0);
+    _jitter_sum = 0.0;
+    _jitter_n = 0;
+    if (uav) {
+        const auto& fs = uav->gyro_filters().status();
+        j.key("lag_deg"); j.num(fs.lag_deg);
+        j.key("unclamped_lag_deg"); j.num(fs.unclamped_lag_deg);
+        j.key("lpf_hz"); j.num(fs.lpf_hz);
+        j.key("motor_hz"); j.num(fs.motor_hz);
+        double hz[control::GyroFilterBank::NUM_NOTCHES];
+        for (int k = 0; k < control::GyroFilterBank::NUM_NOTCHES; ++k) hz[k] = fs.notch[k].active ? fs.notch[k].hz : 0.0;
+        j.key("notch_hz"); j.arr(hz, control::GyroFilterBank::NUM_NOTCHES);
+        j.key("clamps"); j.num(fs.clamp_events);
+    }
+    j.end_obj();
+    // Pub/sub: CRITICAL topic deadline misses (flight-loop data that went stale).
+    j.key("topics");
+    j.begin_obj();
+    _vm.topics().check(_vm.get_hal() && _vm.get_hal()->get_time() ? _vm.get_hal()->get_time()->micros() : 0);
+    j.key("critical_misses"); j.num(_vm.topics().tier(system::Priority::CRITICAL).misses);
+    j.key("critical_worst_gap_ms"); j.num(_vm.topics().tier(system::Priority::CRITICAL).worst_age_us * 1e-3);
+    j.end_obj();
     j.key("motor_failed"); j.num(uav ? uav->last_failed_motor() + 1 : 0);   // 1-based, 0 = none
     if (veh) {
         const auto& fs = veh->get_failsafe();

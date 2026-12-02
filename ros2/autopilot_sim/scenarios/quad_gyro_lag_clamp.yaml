@@ -1,0 +1,31 @@
+name: quad_gyro_lag_clamp
+description: Someone sets the gyro low-pass to 3 Hz to "kill vibration". Unclamped that adds ~130 deg of lag at the rate-loop crossover and the quad oscillates into the ground (tests/test_gyro_filter.cpp). The phase-lag budget raises the cut-off until the lag fits and it flies normally.
+vehicle: quad
+mode: alt_hold
+duration: 30
+vars:
+  lpf: [1, 6]               # cut-off someone typed, Hz
+  vib: [0.0, 0.3]
+setup:
+  - max_rpm 6000
+  - vibration imu {vib}
+  - param GYRO_LPF_HZ {lpf}
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: 10.0, cmd: sticks 0.3 0 0 0.5}     # roll doublets: the loop has to respond
+  - {t: 10.5, cmd: sticks 0 0 0 0.5}
+  - {t: 14.0, cmd: sticks -0.3 0 0 0.5}
+  - {t: 14.5, cmd: sticks 0 0 0 0.5}
+  - {t: 22.0, cmd: sticks 0 0 0 0.15}
+  - {t: 29.0, cmd: sticks 0 0 0 0}
+checks:
+  - {check: value, key: filters.lpf_hz, from: 3, min: 15}          # raised from the typed value
+  - {check: value, key: filters.lag_deg, from: 3, max: 30.5}
+  - {check: value, key: filters.clamps, from: 3, min: 1}  # (the filters are designed at arming)
+  - {check: reached_alt, min: 3, by: 8}
+  - {check: alt_between, from: 9, to: 22, min: 2.5, max: 9}
+  - {check: max_tilt_below, deg: 25}
+  - {check: failsafe, action: NONE}

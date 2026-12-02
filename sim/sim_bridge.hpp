@@ -19,6 +19,7 @@
  *
  * Frames: NED position/velocity, FRD body axes, angles in degrees in "rpy".
  */
+#include "comms/params.hpp"
 #include "nav/mission.hpp"
 #include "sim/sim_battery.hpp"
 #include "sim/sim_world.hpp"
@@ -38,6 +39,7 @@ struct SimEnv {
     double motor_health[16];       // per output, 1 = healthy, 0 = dead
     double quad_mass{0.0};         // 0 = model default
     double quad_max_thrust{0.0};   // 0 = model default
+    double quad_max_rpm{0.0};      // 0 = model default (props: sets the vibration frequency)
     // Pilot sticks from the bridge (override joystick / --rc-neutral while active).
     bool sticks_active{false};
     float sticks[6]{0, 0, 0, 0, 0, 0};   // roll, pitch, yaw, throttle, forward, lateral
@@ -57,6 +59,9 @@ public:
 
     SimBridge(vehicles::VehicleManager& vm, SimWorld& world, SimEnv& env, Sensors sensors, SimBattery& battery)
         : _vm(vm), _world(world), _env(env), _s(std::move(sensors)), _bat(battery) {}
+
+    /** Parameter store for the "param NAME VALUE" command (optional). */
+    void set_params(comms::ParamStore* params) { _params = params; }
 
     /** Bind the command port (any_interface: accept clients from other machines / WSL host). */
     bool open(uint16_t port, double rate_hz, bool any_interface = false);
@@ -106,7 +111,12 @@ private:
     SimEnv& _env;
     Sensors _s;
     SimBattery& _bat;
+    comms::ParamStore* _params{nullptr};
     UdpSocket _sock;
+    // Motor-output jitter (mean |change| of output 1 per tick since the last telemetry):
+    // how much gyro noise reaches the motors.
+    double _pwm_prev{-1.0}, _jitter_sum{0.0};
+    uint32_t _jitter_n{0};
     double _period{0.02}, _next_t{0.0}, _t{0.0};
     uint32_t _sent{0};
     struct Scheduled { double t; std::string cmd; uint64_t seq; };

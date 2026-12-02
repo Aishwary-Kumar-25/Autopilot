@@ -41,6 +41,46 @@ public:
     /** Notch at center_hz with -3 dB bandwidth bandwidth_hz. */
     void set_notch(float center_hz, float bandwidth_hz, float sample_hz) {
         if (!valid(center_hz, sample_hz) || bandwidth_hz <= 0.0f) { set_passthrough(); return; }
+        notch_coefficients(center_hz, bandwidth_hz, sample_hz);
+        _enabled = true;
+        reset();
+    }
+
+    /**
+     * Move a running notch (RPM-tracking notch) without resetting its state, so
+     * the output has no start-up transient on every frequency update. A filter
+     * that was off is primed from the next sample, like set_notch().
+     */
+    void retune_notch(float center_hz, float bandwidth_hz, float sample_hz) {
+        if (!valid(center_hz, sample_hz) || bandwidth_hz <= 0.0f) { set_passthrough(); return; }
+        const bool was_on = _enabled;
+        notch_coefficients(center_hz, bandwidth_hz, sample_hz);
+        _enabled = true;
+        if (!was_on) reset();
+    }
+
+    /**
+     * Frequency response at f_hz for a filter running at sample_hz: gain (linear)
+     * and phase (radians, negative = lag). An unconfigured filter is 1 and 0.
+     */
+    void response(float f_hz, float sample_hz, float& gain, float& phase_rad) const {
+        gain = 1.0f;
+        phase_rad = 0.0f;
+        if (!_enabled || sample_hz <= 0.0f) return;
+        const double w = 2.0 * 3.14159265358979 * f_hz / sample_hz;
+        // H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2), z = e^{jw}
+        const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
+        const double nr = _b0 + _b1 * c1 + _b2 * c2, ni = -(_b1 * s1 + _b2 * s2);
+        const double dr = 1.0 + _a1 * c1 + _a2 * c2, di = -(_a1 * s1 + _a2 * s2);
+        gain = static_cast<float>(std::sqrt((nr * nr + ni * ni) / (dr * dr + di * di)));
+        phase_rad = static_cast<float>(std::atan2(ni, nr) - std::atan2(di, dr));
+        // wrap to (-pi, pi]
+        while (phase_rad > 3.14159265f) phase_rad -= 6.2831853f;
+        while (phase_rad <= -3.14159265f) phase_rad += 6.2831853f;
+    }
+
+private:
+    void notch_coefficients(float center_hz, float bandwidth_hz, float sample_hz) {
         const float w0 = 2.0f * kPi * center_hz / sample_hz;
         const float cw = std::cos(w0), sw = std::sin(w0);
         const float q = center_hz / bandwidth_hz;
@@ -51,10 +91,9 @@ public:
         _b2 = _b0;
         _a1 = _b1;
         _a2 = (1.0f - alpha) / a0;
-        _enabled = true;
-        reset();
     }
 
+public:
     void set_passthrough() {
         _enabled = false;
         reset();
@@ -89,7 +128,10 @@ private:
     bool _enabled{false};
     bool _primed{false};
 
-    static bool valid(float f, float fs) { return f > 0.0f && fs > 0.0f && f < 0.45f * fs; }
+public:
+    /** Highest centre / cut-off frequency the filter accepts at sample rate fs. */
+    static constexpr float MAX_FRACTION_OF_FS = 0.45f;
+    static bool valid(float f, float fs) { return f > 0.0f && fs > 0.0f && f < MAX_FRACTION_OF_FS * fs; }
 };
 
 } // namespace math

@@ -155,7 +155,7 @@ RC loss or a low battery returns home. See [docs/MISSIONS.md](docs/MISSIONS.md).
 ### 5. Test without hardware: scenarios, datasets, ROS 2 and Gazebo
 ```bash
 pip install pyyaml
-cd ros2/autopilot_sim && python3 -m autopilot_sim.run_scenarios            # 18 scripted tests, ~6 s
+cd ros2/autopilot_sim && python3 -m autopilot_sim.run_scenarios            # 20 scripted tests, ~6 s
 python3 -m autopilot_sim.run_scenarios --runs 50 --jobs 4 --out ~/datasets  # randomized flight data
 ```
 Sensor failures, motor failure, GPS loss/spoofing, RC loss, wind, missions, rover,

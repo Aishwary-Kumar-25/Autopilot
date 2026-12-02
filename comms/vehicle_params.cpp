@@ -239,6 +239,39 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
         });
     }
 
+    // ---- multicopter gyro filtering (control/gyro_filter.hpp) ----
+    // Static notch, RPM-tracking harmonic notch and low-pass in front of the rate
+    // PIDs. Whatever is configured, the chain's phase lag at GYRO_XOVER_HZ is held
+    // under GYRO_LAG_MAX: filters that would cost too much phase margin are
+    // narrowed, moved up or switched off (and the GCS is told).
+    using GF = control::GyroFilterBank::Config;
+    const GF gf = uav ? uav->gyro_filters().config() : GF{};
+    auto gyro_param = [&store, m](const char* name, ParamStore::Type type, float def, float lo, float hi,
+                                  void (*set)(GF&, float)) {
+        store.add(name, type, def, lo, hi, [m, set](float v) {
+            if (auto* u = active_uav(*m)) {
+                GF c = u->gyro_filters().config();
+                set(c, v);
+                u->gyro_filters().configure(c);
+            }
+            return true;
+        });
+    };
+    gyro_param("GYRO_LPF_HZ", T::FLOAT, gf.lpf_hz, 0.0f, 500.0f, [](GF& c, float v) { c.lpf_hz = v; });
+    gyro_param("GYRO_NOTCH_HZ", T::FLOAT, gf.notch_hz, 0.0f, 500.0f, [](GF& c, float v) { c.notch_hz = v; });
+    gyro_param("GYRO_NOTCH_BW", T::FLOAT, gf.notch_bw_hz, 0.0f, 250.0f, [](GF& c, float v) { c.notch_bw_hz = v; });
+    // Harmonic notch: 1 = follow the motors (ESC telemetry, else throttle x GYRO_HNTCH_REF).
+    gyro_param("GYRO_HNTCH_EN", T::INT32, gf.hnotch_enable ? 1.0f : 0.0f, 0.0f, 1.0f,
+               [](GF& c, float v) { c.hnotch_enable = v >= 0.5f; });
+    gyro_param("GYRO_HNTCH_REF", T::FLOAT, gf.hnotch_ref_hz, 0.0f, 500.0f, [](GF& c, float v) { c.hnotch_ref_hz = v; });
+    gyro_param("GYRO_HNTCH_HMNC", T::INT32, gf.hnotch_harmonics, 1.0f, 7.0f,
+               [](GF& c, float v) { c.hnotch_harmonics = static_cast<uint8_t>(v); });
+    gyro_param("GYRO_HNTCH_BW", T::FLOAT, gf.hnotch_bw_ratio, 0.05f, 1.0f, [](GF& c, float v) { c.hnotch_bw_ratio = v; });
+    gyro_param("GYRO_HNTCH_MIN", T::FLOAT, gf.hnotch_min_hz, 5.0f, 200.0f, [](GF& c, float v) { c.hnotch_min_hz = v; });
+    // Phase-lag budget: rate-loop crossover frequency and the most lag the filters may add there.
+    gyro_param("GYRO_XOVER_HZ", T::FLOAT, gf.crossover_hz, 1.0f, 100.0f, [](GF& c, float v) { c.crossover_hz = v; });
+    gyro_param("GYRO_LAG_MAX", T::FLOAT, gf.max_lag_deg, 0.0f, 90.0f, [](GF& c, float v) { c.max_lag_deg = v; });
+
     // ---- attitude estimation (shared by every vehicle; drag model is multicopter-only) ----
     fusion::SensorFusion* f = vm.get_fusion();
     using SF = fusion::SensorFusion;
