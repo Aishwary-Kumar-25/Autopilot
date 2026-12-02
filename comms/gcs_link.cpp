@@ -501,10 +501,16 @@ void GcsLink::detect_events() {
         if (fs != control::FailsafeAction::NONE) {
             const uint8_t r = v->get_failsafe().reasons();
             char t[51];
-            std::snprintf(t, sizeof(t), "Failsafe %s:%s%s%s%s%s", fs == control::FailsafeAction::LAND ? "LAND" : "TERMINATE",
-                          (r & control::FS_RC_LOSS) ? " RC" : "", (r & control::FS_BATTERY) ? " BATT" : "",
-                          (r & control::FS_ESTIMATOR) ? " EKF" : "", (r & control::FS_NO_IMU) ? " NO_IMU" : "",
-                          (r & control::FS_MOTOR) ? " MOTOR" : "");
+            int n = std::snprintf(t, sizeof(t), "Failsafe %s:", fs == control::FailsafeAction::LAND ? "LAND" : "TERMINATE");
+            static const struct { uint8_t bit; const char* name; } kNames[] = {
+                {control::FS_RC_LOSS, " RC"}, {control::FS_BATTERY, " BATT"}, {control::FS_ESTIMATOR, " EKF"},
+                {control::FS_NO_IMU, " NO_IMU"}, {control::FS_MOTOR, " MOTOR"}, {control::FS_ENERGY, " ENERGY"},
+                {control::FS_GPS_TREND, " GPS_TREND"}};
+            for (const auto& k : kNames) {
+                if ((r & k.bit) && n >= 0 && n < static_cast<int>(sizeof(t)) - 1) {
+                    n += std::snprintf(t + n, sizeof(t) - static_cast<size_t>(n), "%s", k.name);
+                }
+            }
             send_statustext(fs == control::FailsafeAction::TERMINATE ? MAV_SEVERITY_EMERGENCY : MAV_SEVERITY_CRITICAL, t);
         } else {
             send_statustext(MAV_SEVERITY_NOTICE, "Failsafe cleared");
@@ -701,7 +707,7 @@ void GcsLink::send_sys_status() {
     }
     if (_batt_v >= 0.0f) {
         m.present |= SENSOR_BATTERY;
-        const bool low = v && (v->get_failsafe().reasons() & control::FS_BATTERY);
+        const bool low = v && (v->get_failsafe().reasons() & (control::FS_BATTERY | control::FS_ENERGY));
         if (!low) m.health |= SENSOR_BATTERY;
         m.voltage_battery = static_cast<uint16_t>(std::clamp(_batt_v * 1000.0f, 0.0f, 65534.0f));
         m.current_battery = _batt_a < 0.0f ? -1 : clamp_i16(_batt_a * 100.0f);

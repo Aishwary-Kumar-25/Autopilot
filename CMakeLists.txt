@@ -48,6 +48,7 @@ set(CORE_SOURCES
     fusion/backup_ekf.cpp
     control/arming_handler.cpp
     control/failsafe.cpp
+    control/predictive_failsafe.cpp
     control/actuator_matrix_mixer.cpp
     control/motor_failure_detector.cpp
     control/gyro_filter.cpp
@@ -202,6 +203,11 @@ if(BUILD_TESTS)
     add_executable(test_missions tests/test_missions.cpp)
     target_link_libraries(test_missions PRIVATE autopilot_core pthread)
     add_test(NAME test_missions COMMAND test_missions)
+
+    # Predictive failsafe: energy to get home, voltage trend, GPS trend (+ closed loop in SITL)
+    add_executable(test_predictive_failsafe tests/test_predictive_failsafe.cpp)
+    target_link_libraries(test_predictive_failsafe PRIVATE autopilot_core pthread)
+    add_test(NAME test_predictive_failsafe COMMAND test_predictive_failsafe)
 
     # MAVLink codec (golden frames from pymavlink) + GCS link behaviour
     add_executable(test_compass_monitor tests/test_compass_monitor.cpp)

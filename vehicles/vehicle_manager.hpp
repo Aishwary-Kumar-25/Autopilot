@@ -54,6 +54,16 @@ public:
     const char* get_active_type_name() const;
 
     void set_battery_voltage(float v);
+    /**
+     * Power-module reading. consumed_mah < 0 with a current reading: the manager
+     * integrates the current itself (mAh since boot).
+     */
+    void set_battery(const control::BatteryStatus& b);
+    const control::BatteryStatus& get_battery() const { return _battery; }
+
+    /** Predictive failsafe (energy to get home, GPS trend); shared by every profile. */
+    control::PredictiveFailsafe& get_predictor() { return _predict; }
+    const control::PredictiveFailsafe& get_predictor() const { return _predict; }
 
     // User input command routing
     void set_user_inputs(float roll, float pitch, float yaw, float throttle, float forward = 0.0f, float lateral = 0.0f);
@@ -127,7 +137,10 @@ private:
 
     // Active vehicle (owns its controller, failsafe, arming and mixer)
     std::unique_ptr<VehicleBase> _active_vehicle;
-    float _battery_voltage{-1.0f};
+    control::BatteryStatus _battery;
+    bool _integrate_mah{false};
+    float _integrated_mah{0.0f};
+    control::PredictiveFailsafe _predict;
 
     nav::Mission _mission;
     nav::Navigator _nav{&_mission};

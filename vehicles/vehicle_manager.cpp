@@ -38,7 +38,8 @@ void VehicleManager::instantiate_vehicle(VehicleType type) {
     if (_active_vehicle) {
         _active_vehicle->attach_shared_stack(_sensors.get(), _fusion.get());
         _active_vehicle->attach_navigator(&_nav);
-        _active_vehicle->set_battery_voltage(_battery_voltage);
+        _active_vehicle->attach_predictor(&_predict);
+        _active_vehicle->set_battery(_battery);
         if (previous) _active_vehicle->inherit_rc_link(*previous);
         if (_initialized) {
             _active_vehicle->init();
@@ -47,8 +48,15 @@ void VehicleManager::instantiate_vehicle(VehicleType type) {
 }
 
 void VehicleManager::set_battery_voltage(float v) {
-    _battery_voltage = v;
-    if (_active_vehicle) _active_vehicle->set_battery_voltage(v);
+    _battery.voltage_v = v;
+    if (_active_vehicle) _active_vehicle->set_battery(_battery);
+}
+
+void VehicleManager::set_battery(const control::BatteryStatus& b) {
+    _integrate_mah = b.consumed_mah < 0.0f && b.current_a >= 0.0f;
+    _battery = b;
+    if (_integrate_mah) _battery.consumed_mah = _integrated_mah;
+    if (_active_vehicle) _active_vehicle->set_battery(_battery);
 }
 
 bool VehicleManager::init() {
@@ -172,6 +180,11 @@ void VehicleManager::step(float dt) {
     update_navigation_inputs();
 
     // 5. Vehicle runs controller + failsafe + mixer on the shared state
+    if (_integrate_mah && dt > 0.0f) {
+        _integrated_mah += _battery.current_a * dt / 3.6f;   // A x s -> mAh
+        _battery.consumed_mah = _integrated_mah;
+        if (_active_vehicle) _active_vehicle->set_battery(_battery);
+    }
     if (_active_vehicle) {
         _active_vehicle->step(dt);
         // 6. Publish the demands actually sent to the mixer (telemetry / logging)

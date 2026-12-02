@@ -98,6 +98,10 @@ public:
     bool multirotor_in_air() const override { return is_armed() && !_landed; }
     bool compass_learning_ok() const override { return multirotor_in_air(); }   // not on the ground: motor current, steel pad
 
+    bool failsafe_returns_home() const override { return _failsafe_rtl && !_motor_emergency; }
+    bool predict_active() const override { return multirotor_in_air(); }
+    float return_climb_rate() const override { return MAX_CLIMB_RATE; }
+
     /**
      * Optional rate-loop gyro filtering (both off by default):
      *  - lpf_hz   : 2-pole low-pass on the gyro used by the rate PIDs (0 = off)

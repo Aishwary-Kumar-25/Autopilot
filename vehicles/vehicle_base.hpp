@@ -6,6 +6,7 @@
 #include "control/arming_handler.hpp"
 #include "control/vehicle_mixer.hpp"
 #include "control/failsafe.hpp"
+#include "control/predictive_failsafe.hpp"
 #include "nav/navigator.hpp"
 #include <string>
 
@@ -40,6 +41,14 @@ public:
      */
     void attach_navigator(nav::Navigator* nav) { _nav = nav; }
     nav::Navigator* get_navigator() { return _nav; }
+
+    /**
+     * The shared predictive failsafe (VehicleManager owns it, so its settings
+     * survive a profile switch). Without one, nothing is predicted.
+     */
+    void attach_predictor(control::PredictiveFailsafe* p) { _predict = p; }
+    control::PredictiveFailsafe* get_predictor() { return _predict; }
+    const control::PredictiveFailsafe* get_predictor() const { return _predict; }
 
     /**
      * True while the vehicle flies itself (AUTO / RTL / LAND): no pilot input is
@@ -87,7 +96,10 @@ public:
     control::Failsafe& get_failsafe() { return _failsafe; }
     const control::Failsafe& get_failsafe() const { return _failsafe; }
     /** Battery voltage from a power module / ADC; < 0 = no monitor. */
-    void set_battery_voltage(float v) { _battery_voltage = v; }
+    void set_battery_voltage(float v) { _battery.voltage_v = v; }
+    /** Full power-module reading (voltage, current, consumed mAh; < 0 = not measured). */
+    void set_battery(const control::BatteryStatus& b) { _battery = b; }
+    const control::BatteryStatus& get_battery() const { return _battery; }
     /**
      * Vehicle events for the ground station (e.g. "Motor 2 failed"): a small
      * queue the GCS link drains with pop_event(). Oldest events are dropped
@@ -124,9 +136,11 @@ protected:
 
     control::Failsafe _failsafe;
     nav::Navigator* _nav{nullptr};
+    control::PredictiveFailsafe* _predict{nullptr};
+    uint8_t _predict_announced{0};
     uint32_t _last_rc_ms{0};
     bool _rc_received{false};
-    float _battery_voltage{-1.0f};
+    control::BatteryStatus _battery;
 
     uint32_t now_ms() const;
     void post_event(uint8_t severity, const char* text);
@@ -140,6 +154,19 @@ protected:
      * failsafe then commits to LAND). Default: never.
      */
     virtual bool actuator_failure_needs_land() const { return false; }
+
+    /**
+     * True when this vehicle's failsafe flies home (e.g. a multicopter with
+     * FS_RTL = 1) rather than landing / stopping where it is. The predictive
+     * failsafe then budgets for the trip home. Default: no.
+     */
+    virtual bool failsafe_returns_home() const { return false; }
+    /** In the air / under way: the predictive failsafe only learns and acts then. */
+    virtual bool predict_active() const { return is_armed(); }
+    /** Climb rate the vehicle uses on the way to RTL_ALT (m/s). */
+    virtual float return_climb_rate() const { return 2.0f; }
+    /** Feed the predictive failsafe; returns its latched reasons. */
+    uint8_t run_predictor(float dt);
 
     /**
      * Vehicle-specific "sticks are safe" arming check (e.g. throttle low on a

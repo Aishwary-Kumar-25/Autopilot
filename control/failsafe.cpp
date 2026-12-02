@@ -38,17 +38,18 @@ FailsafeAction Failsafe::update(const FailsafeInputs& in) {
     if (!in.attitude_valid) reasons |= FS_ESTIMATOR;
     if (!in.imu_usable) reasons |= FS_NO_IMU;
     if (in.actuator_failure) reasons |= FS_MOTOR;
+    reasons |= in.predicted & (FS_ENERGY | FS_GPS_TREND);
 
     FailsafeAction act = FailsafeAction::NONE;
     if (reasons & FS_NO_IMU) {
         act = FailsafeAction::TERMINATE;
-    } else if (reasons & (FS_RC_LOSS | FS_BATTERY | FS_ESTIMATOR | FS_MOTOR)) {
+    } else if (reasons & (FS_RC_LOSS | FS_BATTERY | FS_ESTIMATOR | FS_MOTOR | FS_ENERGY | FS_GPS_TREND)) {
         act = FailsafeAction::LAND;
     }
 
-    // Battery / estimator / motor landings are committed: they don't cancel if the
-    // condition clears. Only a pure RC loss gives control back on RC recovery.
-    if (act == FailsafeAction::LAND && (reasons & (FS_BATTERY | FS_ESTIMATOR | FS_MOTOR))) {
+    // Battery / estimator / motor / predicted landings are committed: they don't cancel
+    // if the condition clears. Only a pure RC loss gives control back on RC recovery.
+    if (act == FailsafeAction::LAND && (reasons & (FS_BATTERY | FS_ESTIMATOR | FS_MOTOR | FS_ENERGY | FS_GPS_TREND))) {
         _committed_land = true;
     }
     if (_committed_land && act == FailsafeAction::NONE) {

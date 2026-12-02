@@ -643,13 +643,13 @@ bool UAVVehicle::land_in_place(float dt, bool brake) {
 
 bool UAVVehicle::apply_failsafe_land(float dt) {
     const auto& state = get_state();
-    // RC loss / low battery with a good position and a home: fly home and land there
-    // (ArduPilot's default). Estimator, IMU or motor trouble: land right here.
+    // RC loss / low battery / a predicted shortfall (energy, GPS) with a good position
+    // and a home: fly home and land there (ArduPilot's default). Estimator, IMU or motor trouble: land right here.
     const uint8_t r = _failsafe.reasons();
     const bool rtl_ok = _failsafe_rtl && _nav && state.position_valid && state.altitude_valid &&
                         _nav->home_valid() && !_motor_emergency &&
                         !(r & (control::FS_ESTIMATOR | control::FS_NO_IMU | control::FS_MOTOR)) &&
-                        (r & (control::FS_RC_LOSS | control::FS_BATTERY));
+                        (r & (control::FS_RC_LOSS | control::FS_BATTERY | control::FS_ENERGY | control::FS_GPS_TREND));
     if (rtl_ok) {
         if (!_fs_nav_active) {
             _fs_nav_active = true;

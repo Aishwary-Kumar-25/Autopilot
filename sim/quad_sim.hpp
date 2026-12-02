@@ -405,6 +405,30 @@ public:
     V3 drag_accel;
     double drag_max_speed = 5.0;
 
+    // Reception quality: satellites and HDOP as the receiver reports them. Position
+    // and velocity noise grow with HDOP; below MIN_FIX_SATS there is no fix at all.
+    // degrade() ramps them linearly (flying into a valley / urban canyon, or a jammer
+    // coming closer), the way a real fix fades rather than switching off.
+    static constexpr int MIN_FIX_SATS = 5;
+    static constexpr double NOMINAL_HDOP = 0.8;
+    int sats = 14;
+    double hdop = NOMINAL_HDOP;
+    void degrade(double seconds, int to_sats, double to_hdop) {
+        _deg = true;
+        _deg_start_ms = _ctx->time->millis();
+        _deg_s = seconds > 0.0 ? seconds : 0.001;
+        _deg_from_sats = sats;
+        _deg_from_hdop = hdop;
+        _deg_to_sats = to_sats;
+        _deg_to_hdop = to_hdop;
+    }
+    void restore() {
+        _deg = false;
+        sats = 14;
+        hdop = NOMINAL_HDOP;
+    }
+    bool degrading() const { return _deg || sats != 14 || hdop != NOMINAL_HDOP; }
+
     explicit SimGPS(SimContext* ctx) : _ctx(ctx) { _health = drivers::SensorHealth::HEALTHY; }
     const char* name() const override { return "SIM_GPS"; }
     bool init() override { return true; }
@@ -444,9 +468,25 @@ public:
             return true;
         }
         const double R = 6378137.0, d2r = 3.14159265358979323846 / 180.0;
+        if (_deg) {
+            const double f = std::fmin(1.0, (now - _deg_start_ms) * 1e-3 / _deg_s);
+            sats = static_cast<int>(std::lround(_deg_from_sats + (_deg_to_sats - _deg_from_sats) * f));
+            hdop = _deg_from_hdop + (_deg_to_hdop - _deg_from_hdop) * f;
+        }
+        _data.satellites = static_cast<uint8_t>(std::max(0, sats));
+        _data.hdop = static_cast<float>(hdop);
+        if (sats < MIN_FIX_SATS) {             // too few satellites: the receiver gives up
+            _data.has_fix = false;
+            _data.fix_type = 1;
+            _data.has_velocity_ned = false;
+            _data.timestamp_ms = now;
+            record_success(now);
+            return true;
+        }
+        const double q = std::fmax(1.0, hdop / NOMINAL_HDOP);   // noise grows with HDOP
+        const double pos_noise = this->pos_noise * q, vel_noise = this->vel_noise * q;
         _data.has_fix = true;
         _data.fix_type = 3;
-        _data.satellites = 14;
         const V3 p = s->pos + pos_offset, v = s->vel + vel_offset;
         _data.latitude_deg = HOME_LAT + (p.x + _ctx->noise(pos_noise)) / R / d2r;
         _data.longitude_deg = HOME_LON + (p.y + _ctx->noise(pos_noise)) / (R * std::cos(HOME_LAT * d2r)) / d2r;
@@ -470,6 +510,9 @@ public:
 
 private:
     double _alt_wander{0.0};
+    bool _deg{false};
+    uint32_t _deg_start_ms{0};
+    double _deg_s{1.0}, _deg_from_sats{14}, _deg_to_sats{14}, _deg_from_hdop{NOMINAL_HDOP}, _deg_to_hdop{NOMINAL_HDOP};
     struct Snap { uint32_t t_ms{0}; V3 pos, vel; };
     static constexpr int HIST = 128;
     SimContext* _ctx;

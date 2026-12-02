@@ -189,6 +189,32 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
         return true;
     });
 
+    // ---- predictive failsafe (shared by every profile; control/predictive_failsafe.hpp) ----
+    control::PredictiveFailsafe* pf = &vm.get_predictor();
+    const control::PredictiveFailsafe::Config pc = pf->config();
+    // Pack capacity in mAh; 0 = unknown (then only the voltage trend is used, which
+    // needs FS_BATT_LOW_V).
+    store.add("BATT_CAPACITY", T::FLOAT, pc.capacity_mah, 0.0f, 200000.0f, [pf](float v) {
+        pf->config().capacity_mah = v;
+        return true;
+    });
+    // Bitmask: 1 = return when the battery only just covers the trip home,
+    // 2 = return when the GPS is getting worse. 0 = off.
+    store.add("FS_PREDICT", T::INT32, static_cast<float>(pc.enable), 0, 3, [pf](float v) {
+        pf->config().enable = static_cast<uint8_t>(v);
+        return true;
+    });
+    // Land with at least this % of the pack left.
+    store.add("FS_PRED_RESERVE", T::FLOAT, pc.reserve_pct, 0.0f, 50.0f, [pf](float v) {
+        pf->config().reserve_pct = v;
+        return true;
+    });
+    // Safety factor on the time / energy the trip home needs.
+    store.add("FS_PRED_MARGIN", T::FLOAT, pc.margin, 1.0f, 3.0f, [pf](float v) {
+        pf->config().margin = v;
+        return true;
+    });
+
     // ---- navigation / missions (shared navigator; see nav/navigator.hpp) ----
     nav::Navigator* nv = &vm.get_navigator();
     const nav::Navigator::Config nc = nv->config();

@@ -14,6 +14,10 @@
  *   - No usable IMU        : nothing left to fly on -> TERMINATE (motors off)
  *   - Actuator failure     : the vehicle lost a motor and can't keep flying
  *                            normally (e.g. a quad on 3 motors) -> LAND (committed)
+ *   - Predicted trouble    : control::PredictiveFailsafe says the battery will only
+ *                            just get it home, or the GPS will be gone before it
+ *                            could be (FS_ENERGY / FS_GPS_TREND) -> LAND (committed);
+ *                            a vehicle that can return flies home first
  */
 #include <cstdint>
 
@@ -33,6 +37,8 @@ enum FailsafeReason : uint8_t {
     FS_ESTIMATOR = 1 << 2,
     FS_NO_IMU = 1 << 3,
     FS_MOTOR = 1 << 4,
+    FS_ENERGY = 1 << 5,      // predicted: only just enough battery left to get home / land
+    FS_GPS_TREND = 1 << 6,   // predicted: GPS getting worse, gone before the vehicle could be home
 };
 
 struct FailsafeInputs {
@@ -44,6 +50,7 @@ struct FailsafeInputs {
     bool imu_usable{false};
     bool actuator_failure{false};  // vehicle asks for an emergency landing
     bool rc_optional{false};       // flying a mission / RTL / landing by itself: RC loss is not a failsafe
+    uint8_t predicted{0};          // FS_ENERGY / FS_GPS_TREND from control::PredictiveFailsafe (latched there)
 };
 
 class Failsafe {

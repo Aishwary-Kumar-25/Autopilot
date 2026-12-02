@@ -1,4 +1,5 @@
 #include "vehicle_base.hpp"
+#include <cmath>
 #include <cstring>
 
 namespace autopilot {
@@ -94,6 +95,8 @@ bool VehicleBase::arm(std::string& failure_reason) {
     }
     if (_arming.arm(failure_reason)) {
         _failsafe.reset();
+        if (_predict) _predict->reset();
+        _predict_announced = 0;
         _sensors->set_armed(true);   // latch sensor failures while flying
         on_arm();
         if (auto* pwm = _hal->get_pwm()) {
@@ -108,11 +111,69 @@ void VehicleBase::disarm() {
     _arming.disarm();
     _sensors->set_armed(false);
     _failsafe.reset();
+    if (_predict) _predict->reset();
+    _predict_announced = 0;
     on_disarm();
     _demands = control::ControlDemands{};
     if (auto* pwm = _hal->get_pwm()) {
         pwm->enable_output(false);
     }
+}
+
+uint8_t VehicleBase::run_predictor(float dt) {
+    if (!_predict) return 0;
+    const auto& st = get_state();
+    control::PredictInputs p;
+    p.now_ms = now_ms();
+    p.dt = dt;
+    p.flying = predict_active();
+    p.battery = _battery;
+    p.battery_low_v = _failsafe.config().battery_low_v;
+
+    control::ReturnProfile& r = p.ret;
+    r.can_return = failsafe_returns_home() && _nav != nullptr;
+    r.position_valid = st.position_valid;
+    r.climb_rate_m_s = return_climb_rate();
+    if (_nav) {
+        const auto& c = _nav->config();
+        r.home_valid = _nav->home_valid();
+        r.ground_vehicle = c.ground_vehicle;
+        r.return_speed_m_s = c.ground_vehicle ? c.ground_speed_m_s : c.cruise_speed_m_s;
+        r.rtl_alt_m = c.rtl_alt_m;
+        r.home_radius_m = c.rtl_home_radius_m;
+        r.land_speed_m_s = c.land_speed_m_s;
+        r.land_speed_high_m_s = c.land_speed_high_m_s;
+        r.land_slow_alt_m = c.land_slow_alt_m;
+        r.brake_accel_m_s2 = c.brake_accel_m_s2;
+        if (r.home_valid) {
+            const float dn = st.position_ned.x - _nav->home_north(), de = st.position_ned.y - _nav->home_east();
+            r.dist_home_m = std::sqrt(dn * dn + de * de);
+            r.height_m = st.altitude_valid ? st.altitude_m - _nav->home_alt() : 0.0f;
+        }
+    }
+    if (!r.home_valid) r.height_m = st.altitude_valid ? st.altitude_m : 0.0f;
+    if (r.ground_vehicle) r.height_m = 0.0f;
+
+    if (const drivers::GPSSensor* g = _sensors->get_active_gps()) {
+        const auto& d = g->get_data();
+        p.gps.present = true;
+        p.gps.has_fix = d.has_fix && d.fix_type >= 3;
+        p.gps.satellites = d.satellites;
+        p.gps.hdop = d.hdop;
+    }
+
+    const uint8_t was = _predict->reasons();
+    const uint8_t now = _predict->update(p);
+    if (_predict->take_warning()) post_event(4 /* WARNING */, "Battery: time to head home soon");
+    const uint8_t fresh = static_cast<uint8_t>(now & ~was & ~_predict_announced);
+    if (fresh & control::FS_ENERGY) {
+        const bool home = r.can_return && r.home_valid && r.position_valid;
+        post_event(2 /* CRITICAL */, home ? "Battery only just enough to get home: RTL"
+                                          : "Battery only just enough to land: landing");
+    }
+    if (fresh & control::FS_GPS_TREND) post_event(2 /* CRITICAL */, "GPS getting worse: returning home while it can");
+    _predict_announced |= fresh;
+    return now;
 }
 
 bool VehicleBase::apply_failsafe_land(float) {
@@ -141,13 +202,14 @@ void VehicleBase::step(float dt) {
         in.now_ms = now_ms();
         in.last_rc_ms = _last_rc_ms;
         in.rc_ever_received = _rc_received;
-        in.battery_voltage = _battery_voltage;
+        in.battery_voltage = _battery.voltage_v;
         in.attitude_valid = get_state().attitude_valid;
         // Two IMUs that disagree are both DEGRADED; the estimators pick the right one.
         // Only an IMU that delivers nothing sane is a reason to cut the motors.
         in.imu_usable = _sensors->has_working_imu();
         in.actuator_failure = actuator_failure_needs_land();
         in.rc_optional = rc_optional();
+        in.predicted = run_predictor(dt);
         fs = _failsafe.update(in);
     }
 
