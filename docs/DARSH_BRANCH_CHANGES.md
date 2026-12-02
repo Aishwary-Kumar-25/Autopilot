@@ -709,3 +709,41 @@ Full description: [VISION_LANDING.md](VISION_LANDING.md).
   `landed_clear`, `vision_landing`, `no_collisions`; four scenarios.
 - **Tests**: `test_vision_landing` (492 checks), `test/test_safe_landing.py`,
   scenarios 22/22, the four landing scenarios 120/120 randomized.
+
+---
+
+# Build only what a board needs (compile-time drivers and vehicle types)
+
+Full guide: [BUILD_CONFIG.md](BUILD_CONFIG.md). The team-proposed ArduPilot gap
+"compile only needed drivers", extended to vehicle types.
+
+- **Board files** (`boards/*.cmake`, `-DAP_BOARD=<name>`): each lists the vehicle
+  types and drivers that board needs, its core flags and its flash/RAM size.
+  Five boards: `f405_all`, `f405_multicopter`, `f401_quad`, `f411_rover`,
+  `g474_rov`. No board means everything, so SITL and the tests are unchanged.
+- **Options** `ENABLE_VEHICLE_UAV/UGV/USV/ROV` (new), and the existing
+  `ENABLE_DRIVER_*` / `ENABLE_CAN_DRONECAN`, override single modules. Modules
+  that are off are not compiled. Before, `ENABLE_CAN_DRONECAN=OFF` did not link,
+  and the vehicle types could not be left out at all.
+- **Generated config header** + `if constexpr` in shared code: switched-off code
+  is still type-checked in every build but never linked. A build refuses (at
+  runtime) to switch to a vehicle type it does not contain, and only registers
+  the parameters of the vehicles it contains.
+- **STM32 firmware target** `autopilot_fw` (`system/main_stm32.cpp`, toolchain
+  file `cmake/arm-none-eabi.cmake`): prints flash/RAM use after linking and fails
+  if the image is too big for the board. `tools/firmware_sizes.py` prints the
+  size table and what each module costs.
+- **Sizes** (Cortex-M4F, -Os): everything 142.9 KB before → 128.9 KB now;
+  multicopter board 122.7 KB, small F401 quad 110.3 KB, ROV board 102.0 KB,
+  rover/boat board 91.8 KB.
+- **NMEA GPS without strtod**: the driver's number parsing pulled in 14 KB of C
+  library float parsing; it now has its own decimal parser (tested in
+  `test_drivers`).
+- **Demo fix**: `autopilot_app` tried to switch vehicle type while armed, which
+  is refused, so its "rover" and "ROV" sections really ran the quad. It now
+  disarms first.
+- **Tests**: `tests/test_build_config.cpp` runs in every configuration. Each test
+  declares the modules it needs (`ap_add_test(... REQUIRES ...)`), so `ctest`
+  passes in reduced builds too. Checked: the default build (22/22), the f405
+  multicopter, f411 rover, g474 ROV, boat-only, no-DroneCAN and a minimal
+  multicopter configuration on the desktop, plus all five boards for STM32.

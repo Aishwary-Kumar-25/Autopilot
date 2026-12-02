@@ -799,23 +799,26 @@ void SimBridge::send_telemetry() {
     for (int i = 0; i < 6; ++i) rc[i] = _env.sticks[i];
     j.key("sticks"); j.arr(rc, 6);
 
-    auto* uav = dynamic_cast<vehicles::UAVVehicle*>(veh);
+    vehicles::UAVVehicle* uav = nullptr;
+    if constexpr (cfg::VEHICLE_UAV) uav = dynamic_cast<vehicles::UAVVehicle*>(veh);
     // Rate-loop gyro filters (multicopter) and how much vibration reaches the motors.
     j.key("filters");
     j.begin_obj();
     j.key("pwm_jitter"); j.num(_jitter_n ? _jitter_sum / _jitter_n : 0.0);
     _jitter_sum = 0.0;
     _jitter_n = 0;
-    if (uav) {
-        const auto& fs = uav->gyro_filters().status();
-        j.key("lag_deg"); j.num(fs.lag_deg);
-        j.key("unclamped_lag_deg"); j.num(fs.unclamped_lag_deg);
-        j.key("lpf_hz"); j.num(fs.lpf_hz);
-        j.key("motor_hz"); j.num(fs.motor_hz);
-        double hz[control::GyroFilterBank::NUM_NOTCHES];
-        for (int k = 0; k < control::GyroFilterBank::NUM_NOTCHES; ++k) hz[k] = fs.notch[k].active ? fs.notch[k].hz : 0.0;
-        j.key("notch_hz"); j.arr(hz, control::GyroFilterBank::NUM_NOTCHES);
-        j.key("clamps"); j.num(fs.clamp_events);
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (uav) {
+            const auto& fs = uav->gyro_filters().status();
+            j.key("lag_deg"); j.num(fs.lag_deg);
+            j.key("unclamped_lag_deg"); j.num(fs.unclamped_lag_deg);
+            j.key("lpf_hz"); j.num(fs.lpf_hz);
+            j.key("motor_hz"); j.num(fs.motor_hz);
+            double hz[control::GyroFilterBank::NUM_NOTCHES];
+            for (int k = 0; k < control::GyroFilterBank::NUM_NOTCHES; ++k) hz[k] = fs.notch[k].active ? fs.notch[k].hz : 0.0;
+            j.key("notch_hz"); j.arr(hz, control::GyroFilterBank::NUM_NOTCHES);
+            j.key("clamps"); j.num(fs.clamp_events);
+        }
     }
     j.end_obj();
     // Pub/sub: CRITICAL topic deadline misses (flight-loop data that went stale).
@@ -844,25 +847,31 @@ void SimBridge::send_telemetry() {
         j.key("sp"); j.arr(sp, 2);
         j.end_obj();
     }
-    j.key("motor_failed"); j.num(uav ? uav->last_failed_motor() + 1 : 0);   // 1-based, 0 = none
-    if (uav) {
-        // In-flight adaptive tuning: state 0 off, 1 learning, 2 tuned, 3 fallback (saved gains);
-        // gain multipliers on the saved gains; identified effectiveness; oscillation RMS.
-        using vehicles::UAVPid;
-        j.key("tune");
-        j.begin_obj();
-        j.key("state"); j.num(static_cast<int>(uav->tune_state()));
-        j.key("roll"); j.num(uav->tune_scale(UAVPid::ROLL_RATE));
-        j.key("pitch"); j.num(uav->tune_scale(UAVPid::PITCH_RATE));
-        j.key("yaw"); j.num(uav->tune_scale(UAVPid::YAW_RATE));
-        j.key("climb"); j.num(uav->tune_scale(UAVPid::CLIMB_RATE));
-        j.key("b_roll"); j.num(uav->tune_axis(0).effectiveness());
-        j.key("b_pitch"); j.num(uav->tune_axis(1).effectiveness());
-        j.key("b_yaw"); j.num(uav->tune_axis(2).effectiveness());
-        float osc = 0.0f;
-        for (int i = 0; i < 3; ++i) osc = std::max(osc, uav->tune_axis(i).oscillation_rms());
-        j.key("osc"); j.num(osc);
-        j.end_obj();
+    int motor_failed = 0;   // 1-based, 0 = none
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (uav) motor_failed = uav->last_failed_motor() + 1;
+    }
+    j.key("motor_failed"); j.num(motor_failed);
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (uav) {
+            // In-flight adaptive tuning: state 0 off, 1 learning, 2 tuned, 3 fallback (saved gains);
+            // gain multipliers on the saved gains; identified effectiveness; oscillation RMS.
+            using vehicles::UAVPid;
+            j.key("tune");
+            j.begin_obj();
+            j.key("state"); j.num(static_cast<int>(uav->tune_state()));
+            j.key("roll"); j.num(uav->tune_scale(UAVPid::ROLL_RATE));
+            j.key("pitch"); j.num(uav->tune_scale(UAVPid::PITCH_RATE));
+            j.key("yaw"); j.num(uav->tune_scale(UAVPid::YAW_RATE));
+            j.key("climb"); j.num(uav->tune_scale(UAVPid::CLIMB_RATE));
+            j.key("b_roll"); j.num(uav->tune_axis(0).effectiveness());
+            j.key("b_pitch"); j.num(uav->tune_axis(1).effectiveness());
+            j.key("b_yaw"); j.num(uav->tune_axis(2).effectiveness());
+            float osc = 0.0f;
+            for (int i = 0; i < 3; ++i) osc = std::max(osc, uav->tune_axis(i).oscillation_rms());
+            j.key("osc"); j.num(osc);
+            j.end_obj();
+        }
     }
     if (veh) {
         const auto& fs = veh->get_failsafe();

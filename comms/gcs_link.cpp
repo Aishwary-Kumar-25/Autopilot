@@ -326,8 +326,12 @@ void GcsLink::handle_command(uint16_t command, const float p[7], uint8_t src_sys
                 }
             } else {
                 const bool force = std::lround(p[1]) == ARM_DISARM_FORCE_MAGIC;
-                auto* uav = dynamic_cast<vehicles::UAVVehicle*>(_vm->get_active_vehicle());
-                if (_vm->is_armed() && uav && !uav->is_landed() && !force) {
+                bool airborne = false;   // only a multicopter can be in the air
+                if constexpr (cfg::VEHICLE_UAV) {
+                    auto* uav = dynamic_cast<vehicles::UAVVehicle*>(_vm->get_active_vehicle());
+                    airborne = uav && !uav->is_landed();
+                }
+                if (_vm->is_armed() && airborne && !force) {
                     result = MAV_RESULT_DENIED;
                     send_statustext(MAV_SEVERITY_CRITICAL, "Disarm refused: not landed (force to override)");
                 } else {
@@ -647,8 +651,11 @@ uint8_t GcsLink::mav_type() const {
         case vehicles::VehicleType::UAV_MULTICOPTER:
         default: break;
     }
-    auto* uav = dynamic_cast<const vehicles::UAVVehicle*>(_vm->get_active_vehicle());
-    switch (uav ? uav->get_rotor_count() : 4) {
+    uint8_t rotors = 4;
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (auto* uav = dynamic_cast<const vehicles::UAVVehicle*>(_vm->get_active_vehicle())) rotors = uav->get_rotor_count();
+    }
+    switch (rotors) {
         case 3: return MAV_TYPE_TRICOPTER;
         case 6: return MAV_TYPE_HEXAROTOR;
         case 8: return MAV_TYPE_OCTOROTOR;

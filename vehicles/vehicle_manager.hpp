@@ -5,6 +5,7 @@
 #include "fusion/ahrs_interface.hpp"
 #include "control/arming_handler.hpp"
 #include "control/vehicle_mixer.hpp"
+#include "system/build_config.hpp"
 #include "system/pubsub.hpp"
 #include "vehicles/vehicle_base.hpp"
 #include "vehicles/uav/uav_vehicle.hpp"
@@ -17,6 +18,25 @@
 namespace autopilot {
 namespace vehicles {
 
+/** True if this vehicle type's code is compiled into the image (ENABLE_VEHICLE_*). */
+constexpr bool vehicle_compiled(VehicleType type) {
+    switch (type) {
+        case VehicleType::UAV_MULTICOPTER: return cfg::VEHICLE_UAV;
+        case VehicleType::UGV_GROUND_ROVER: return cfg::VEHICLE_UGV;
+        case VehicleType::USV_SURFACE_BOAT: return cfg::VEHICLE_USV;
+        case VehicleType::ROV_SUBMARINE: return cfg::VEHICLE_ROV;
+    }
+    return false;
+}
+
+/** The type a build boots as: multicopter, else rover, boat, ROV (first one compiled in). */
+constexpr VehicleType default_vehicle_type() {
+    return cfg::VEHICLE_UAV   ? VehicleType::UAV_MULTICOPTER
+           : cfg::VEHICLE_UGV ? VehicleType::UGV_GROUND_ROVER
+           : cfg::VEHICLE_USV ? VehicleType::USV_SURFACE_BOAT
+                              : VehicleType::ROV_SUBMARINE;
+}
+
 /**
  * @brief Unified Dynamic Vehicle Manager powered by Publish/Subscribe Middleware.
  * Solves ArduPilot's flaw of requiring separate firmware binaries per vehicle.
@@ -25,14 +45,16 @@ namespace vehicles {
  */
 class VehicleManager {
 public:
-    VehicleManager(hal::HAL* hal, VehicleType initial_type = VehicleType::UAV_MULTICOPTER);
+    /** A type that is not compiled into this build falls back to default_vehicle_type(). */
+    VehicleManager(hal::HAL* hal, VehicleType initial_type = default_vehicle_type());
     ~VehicleManager() = default;
 
     bool init();
 
     /**
      * @brief Dynamically switch vehicle profile at runtime.
-     * Refused (returns false) while armed: the vehicle must be disarmed first.
+     * Refused (returns false) while armed: the vehicle must be disarmed first,
+     * and for a type that is not compiled into this build (ENABLE_VEHICLE_*).
      */
     bool switch_vehicle(VehicleType new_type, std::string& reason);
 

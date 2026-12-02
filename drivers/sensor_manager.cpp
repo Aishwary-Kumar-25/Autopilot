@@ -1,23 +1,24 @@
 #include "sensor_manager.hpp"
-#include "drivers/can/dronecan_node.hpp"
+#include "drivers/can/dronecan_node.hpp"   // complete type for the (possibly empty) node pointer
+#include "system/build_config.hpp"
 
-#ifdef ENABLE_DRIVER_MPU6050
+#if ENABLE_DRIVER_MPU6050
 #include "drivers/imu/mpu6050.hpp"
 #endif
 
-#ifdef ENABLE_DRIVER_ICM20689
+#if ENABLE_DRIVER_ICM20689
 #include "drivers/imu/icm20689.hpp"
 #endif
 
-#ifdef ENABLE_DRIVER_BMP280
+#if ENABLE_DRIVER_BMP280
 #include "drivers/baro/bmp280.hpp"
 #endif
 
-#ifdef ENABLE_DRIVER_QMC5883L
+#if ENABLE_DRIVER_QMC5883L
 #include "drivers/mag/qmc5883l.hpp"
 #endif
 
-#ifdef ENABLE_DRIVER_NMEA_GPS
+#if ENABLE_DRIVER_NMEA_GPS
 #include "drivers/gps/nmea.hpp"
 #endif
 
@@ -208,7 +209,7 @@ void SensorManager::auto_discover_sensors() {
             if (i2c->probe(addr)) {
                 uint8_t who = 0;
                 if (i2c->read_byte(addr, 0x75, who)) {
-#ifdef ENABLE_DRIVER_ICM20689
+#if ENABLE_DRIVER_ICM20689
                     if (who == 0x98) {
                         auto icm = std::make_shared<ICM20689>(i2c, time, addr);
                         if (icm->init()) {
@@ -218,7 +219,7 @@ void SensorManager::auto_discover_sensors() {
                         }
                     }
 #endif
-#ifdef ENABLE_DRIVER_MPU6050
+#if ENABLE_DRIVER_MPU6050
                     if (who == 0x68 || who == 0x70 || who == 0x72) {
                         auto mpu = std::make_shared<MPU6050>(i2c, time, addr);
                         if (mpu->init()) {
@@ -233,7 +234,7 @@ void SensorManager::auto_discover_sensors() {
         }
 
         // 2. Probe for Barometer at 0x76 and 0x77
-#ifdef ENABLE_DRIVER_BMP280
+#if ENABLE_DRIVER_BMP280
         const uint8_t baro_addrs[] = {0x76, 0x77};
         for (uint8_t addr : baro_addrs) {
             if (i2c->probe(addr)) {
@@ -252,7 +253,7 @@ void SensorManager::auto_discover_sensors() {
 #endif
 
         // 3. Probe for Magnetometer at 0x0D
-#ifdef ENABLE_DRIVER_QMC5883L
+#if ENABLE_DRIVER_QMC5883L
         if (i2c->probe(0x0D)) {
             auto qmc = std::make_shared<QMC5883L>(i2c, time, 0x0D);
             if (qmc->init()) {
@@ -264,7 +265,7 @@ void SensorManager::auto_discover_sensors() {
     }
 
     // 4. GPS on UART
-#ifdef ENABLE_DRIVER_NMEA_GPS
+#if ENABLE_DRIVER_NMEA_GPS
     auto* uart = _hal->get_uart();
     if (uart && time) {
         auto gps = std::make_shared<NMEAGPS>(uart, time);
@@ -276,20 +277,24 @@ void SensorManager::auto_discover_sensors() {
 #endif
 
     // 5. DroneCAN on CAN Bus
+#if ENABLE_CAN_DRONECAN
     auto* can = _hal->get_can();
     if (can && time) {
         _dronecan_node = std::make_unique<dronecan::DroneCANNode>(can, time, 1);
         _dronecan_node->init(1000000);
     }
+#endif
 }
 
 void SensorManager::update() {
+#if ENABLE_CAN_DRONECAN
     if (_dronecan_node) {
         _dronecan_node->process_rx();
         for (const auto& s : _dronecan_node->get_discovered_sensors()) {
             register_sensor(s); // no-op for sensors we already know
         }
     }
+#endif
 
     for (auto& s : _all_sensors) {
         if (s && s->health() != SensorHealth::DISCONNECTED) {
@@ -354,7 +359,9 @@ void SensorManager::probe_and_recover_sensors() {
     // Hot-swap recovery is a ground-only operation: re-initialising a chip in flight
     // (gyro bias calibration needs the vehicle still) is more dangerous than flying on the backup.
     if (_armed) {
+#if ENABLE_CAN_DRONECAN
         if (_dronecan_node) _dronecan_node->broadcast_node_status();
+#endif
         return;
     }
 
@@ -392,7 +399,7 @@ void SensorManager::probe_and_recover_sensors() {
                 if ((addr == 0x68 || addr == 0x69) && !has_healthy_imu() && i2c_addr_free_for_new_driver(addr)) {
                     uint8_t who = 0;
                     if (i2c->read_byte(addr, 0x75, who)) {
-#ifdef ENABLE_DRIVER_ICM20689
+#if ENABLE_DRIVER_ICM20689
                         if (who == 0x98) {
                             auto icm = std::make_shared<ICM20689>(i2c, time, addr);
                             if (icm->init()) {
@@ -402,7 +409,7 @@ void SensorManager::probe_and_recover_sensors() {
                             }
                         }
 #endif
-#ifdef ENABLE_DRIVER_MPU6050
+#if ENABLE_DRIVER_MPU6050
                         if (who == 0x68 || who == 0x70 || who == 0x72) {
                             auto mpu = std::make_shared<MPU6050>(i2c, time, addr);
                             if (mpu->init()) {
@@ -418,9 +425,11 @@ void SensorManager::probe_and_recover_sensors() {
         }
     }
 
+#if ENABLE_CAN_DRONECAN
     if (_dronecan_node) {
         _dronecan_node->broadcast_node_status();
     }
+#endif
 }
 
 void SensorManager::remove_sensor(Sensor* s) {

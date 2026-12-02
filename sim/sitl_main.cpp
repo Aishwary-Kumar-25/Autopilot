@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
     std::string mode_arg = "1";
     bool rc_neutral = false, quiet = false, wipe = false, signing_off = false;
     std::string storage_path = "autopilot_sitl.eeprom", passphrase;
-    vehicles::VehicleType vtype = vehicles::VehicleType::UAV_MULTICOPTER;
+    vehicles::VehicleType vtype = vehicles::default_vehicle_type();
     bool vtype_given = false;
     double current_n = 0.0, current_e = 0.0;
     double duration_s = 0.0;
@@ -164,6 +164,11 @@ int main(int argc, char** argv) {
             else if (v == "boat" || v == "usv") vtype = vehicles::VehicleType::USV_SURFACE_BOAT;
             else if (v == "sub" || v == "rov") vtype = vehicles::VehicleType::ROV_SUBMARINE;
             else { usage(argv[0]); return 2; }
+            if (!vehicles::vehicle_compiled(vtype)) {
+                std::fprintf(stderr, "--vehicle %s: not compiled into this build (ENABLE_VEHICLE_*, see docs/BUILD_CONFIG.md)\n",
+                             v.c_str());
+                return 2;
+            }
             vtype_given = true;
         } else if (a == "--current") {
             const std::string v = next();
@@ -491,10 +496,13 @@ int main(int argc, char** argv) {
         }
 
         // Simulated ESC telemetry (RPM) into the flight controller.
-        auto* uav = dynamic_cast<vehicles::UAVVehicle*>(vm.get_active_vehicle());
         auto* quad = world.as<sim::QuadModel>();
-        if (esc_telemetry && uav && quad) {
-            for (int m = 0; m < quad->n_motors; ++m) uav->report_esc_rpm(static_cast<uint8_t>(m), float(quad->rpm(m)));
+        vehicles::UAVVehicle* uav = nullptr;   // multicopter-only hooks below (none without one in the build)
+        if constexpr (cfg::VEHICLE_UAV) {
+            uav = dynamic_cast<vehicles::UAVVehicle*>(vm.get_active_vehicle());
+            if (esc_telemetry && uav && quad) {
+                for (int m = 0; m < quad->n_motors; ++m) uav->report_esc_rpm(static_cast<uint8_t>(m), float(quad->rpm(m)));
+            }
         }
 
         vm.step(LOOP_US * 1e-6f);
@@ -509,13 +517,15 @@ int main(int argc, char** argv) {
             motor_killed = true;
             std::printf("  SIM: motor %d killed at %.2f m\n", fail_motor + 1, world.body().altitude());
         }
-        if (uav && uav->last_failed_motor() != reported_failure) {
-            reported_failure = uav->last_failed_motor();
-            if (reported_failure >= 0) {
-                std::printf("  FC: motor %d declared failed (%s), mixer %s%s\n", reported_failure + 1,
-                            control::motor_failure_cause_name(uav->motor_failure_detector().last_cause()),
-                            control::allocation_status_name(uav->get_matrix_mixer()->allocation_status()),
-                            uav->motor_emergency() ? ", landing" : "");
+        if constexpr (cfg::VEHICLE_UAV) {
+            if (uav && uav->last_failed_motor() != reported_failure) {
+                reported_failure = uav->last_failed_motor();
+                if (reported_failure >= 0) {
+                    std::printf("  FC: motor %d declared failed (%s), mixer %s%s\n", reported_failure + 1,
+                                control::motor_failure_cause_name(uav->motor_failure_detector().last_cause()),
+                                control::allocation_status_name(uav->get_matrix_mixer()->allocation_status()),
+                                uav->motor_emergency() ? ", landing" : "");
+                }
             }
         }
 

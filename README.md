@@ -19,7 +19,7 @@ A high-reliability, modular autopilot designed from scratch for **UAVs (Multirot
    - Decouples sensor estimators from flight controllers, allowing a **single firmware binary** to switch dynamically between UAV, UGV, and ROV vehicle profiles at runtime without reflashing.
 
 3. **Modular Driver Compilation**:
-   - Granular CMake feature flags (`ENABLE_DRIVER_MPU6050`, `ENABLE_CAN_DRONECAN`, etc.) allow compiling only required drivers, dropping compile times to sub-second levels and minimizing flash usage.
+   - One board file (`-DAP_BOARD=f411_rover`) or single options (`ENABLE_VEHICLE_ROV`, `ENABLE_DRIVER_BMP280`, `ENABLE_CAN_DRONECAN`, ...) pick the vehicle types and drivers that are compiled in; the rest is not built at all. A rover/boat STM32 image is 92 KB instead of 143 KB, and the build fails if an image does not fit its board. See [docs/BUILD_CONFIG.md](docs/BUILD_CONFIG.md).
 
 4. **Universal Sensor Fusion Engine**:
    - The exact same state estimation pipeline runs across all vehicles.

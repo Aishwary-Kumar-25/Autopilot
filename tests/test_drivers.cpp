@@ -154,6 +154,15 @@ static void test_nmea() {
     CHECK(drivers::NMEAGPS::checksum_ok("$GPGGA,1*57") == ((0 ^ 'G' ^ 'P' ^ 'G' ^ 'G' ^ 'A' ^ ',' ^ '1') == 0x57));
     CHECK(!drivers::NMEAGPS::checksum_ok("$GPGGA,1"));
     CHECK(!drivers::NMEAGPS::checksum_ok("$GPGGA,1*G0"));
+    // Number parsing without strtod (keeps ~10 KB of libc float parsing out of the image)
+    CHECK_NEAR(drivers::NMEAGPS::parse_decimal("4807.038247"), 4807.038247, 1e-9);
+    CHECK_NEAR(drivers::NMEAGPS::parse_decimal("-12.5"), -12.5, 1e-12);
+    CHECK_NEAR(drivers::NMEAGPS::parse_decimal("010.0"), 10.0, 1e-12);
+    CHECK_NEAR(drivers::NMEAGPS::parse_decimal("545.4,M"), 545.4, 1e-12);   // stops at the comma
+    CHECK_NEAR(drivers::NMEAGPS::parse_decimal(".5"), 0.5, 1e-12);
+    CHECK(drivers::NMEAGPS::parse_decimal("") == 0.0);
+    CHECK_NEAR(drivers::NMEAGPS::parse_decimal("12345.123456789012345"), 12345.123456789012345, 1e-9);
+    CHECK_NEAR(drivers::NMEAGPS::convert_nmea_coord("01131.000", 'W'), -11.516667, 1e-6);
 
     const std::string gga = with_checksum("GNGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
     const std::string rmc = with_checksum("GPRMC,123519,A,4807.038,N,01131.000,E,010.0,090.0,230394,003.1,W");

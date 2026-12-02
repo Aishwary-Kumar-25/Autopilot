@@ -63,14 +63,12 @@ ctest --output-on-failure
 ```
 
 ### 2. Cross-Compile for STM32 (ARM Cortex-M)
-When targeting physical STM32 hardware with `arm-none-eabi-gcc`:
+When targeting physical STM32 hardware with `arm-none-eabi-gcc`, pick a board file
+(`boards/*.cmake`): it decides the core flags and which vehicle types and drivers
+are compiled in.
 ```bash
-cmake -B build_stm32 \
-  -DCMAKE_SYSTEM_NAME=Generic \
-  -DCMAKE_SYSTEM_PROCESSOR=arm \
-  -DCMAKE_C_COMPILER=arm-none-eabi-gcc \
-  -DCMAKE_CXX_COMPILER=arm-none-eabi-g++ \
-  -DSTM32_TARGET=ON \
-  -DCMAKE_CXX_FLAGS="-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-cmake --build build_stm32
+cmake -S . -B build-f405 -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
+  -DSTM32_TARGET=ON -DAP_BOARD=f405_multicopter -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build build-f405     # autopilot_fw.elf + flash/RAM report
 ```
+See [BUILD_CONFIG.md](BUILD_CONFIG.md) for the boards, the options and the size table.

@@ -2,6 +2,7 @@
 #include <cstring>
 #include <cmath>
 #include "drivers/can/dronecan_codec.hpp"
+#include "system/build_config.hpp"
 #include <algorithm>
 
 namespace autopilot {
@@ -680,6 +681,10 @@ void ActuatorMatrixMixer::reallocate() {
 // ---------------- DroneCAN ESC Output Integration ----------------
 
 bool ActuatorMatrixMixer::generate_dronecan_esc_frame(const ControlDemands& demands, uint8_t& transfer_id, hal::CANFrame& out_frame, bool armed) const {
+#if !ENABLE_CAN_DRONECAN
+    (void)demands; (void)transfer_id; (void)out_frame; (void)armed;
+    return false;   // DroneCAN not compiled into this build
+#else
     // uavcan.equipment.esc.RawCommand (1030): int14[<=20] cmd, range [-8192, 8191].
     // Serialised with the DroneCAN bit order (see drivers/can/dronecan_codec.hpp).
     // Up to 4 ESCs fit in one frame (4 x 14 bit = 7 bytes + tail byte).
@@ -709,9 +714,14 @@ bool ActuatorMatrixMixer::generate_dronecan_esc_frame(const ControlDemands& dema
     }
     transfer_id = (transfer_id + 1) & 0x1F;
     return true;
+#endif
 }
 
 bool ActuatorMatrixMixer::send_dronecan_esc_commands(const ControlDemands& demands, hal::CANDevice* can, uint8_t& transfer_id, bool armed) const {
+#if !ENABLE_CAN_DRONECAN
+    (void)demands; (void)can; (void)transfer_id; (void)armed;
+    return false;   // DroneCAN not compiled into this build
+#else
     if (!can) return false;
     // All channels (RawCommand carries up to 20). More than 4 ESCs need a multi-frame
     // transfer; the single-frame helper above only covers the first four.
@@ -738,6 +748,7 @@ bool ActuatorMatrixMixer::send_dronecan_esc_commands(const ControlDemands& deman
     bool ok = true;
     for (size_t i = 0; i < n; ++i) ok = can->send_frame(frames[i]) && ok;
     return ok;
+#endif
 }
 
 } // namespace control

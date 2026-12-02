@@ -1,10 +1,46 @@
 #include "nmea.hpp"
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
 namespace autopilot {
 namespace drivers {
+
+// NMEA numbers are plain decimals ("4807.038247", "-12.5", "010.0"). Parsing
+// them here instead of with strtod/strtof keeps the C library's full float
+// parser (exponents, hex floats, inf/nan, locale: ~10 KB of flash) out of the
+// firmware image. Stops at the first character that is not part of the number.
+double NMEAGPS::parse_decimal(const char* s) {
+    if (!s) return 0.0;
+    while (*s == ' ') ++s;
+    bool neg = false;
+    if (*s == '-' || *s == '+') neg = *s++ == '-';
+    static constexpr double POW10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+                                       1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18};
+    constexpr int64_t MANT_MAX = 100000000000000000LL;   // 17 digits: beyond double precision anyway
+    int64_t mant = 0;
+    int frac_digits = 0;   // digits after the point kept in mant
+    int int_scale = 0;     // integer digits that did not fit in mant
+    bool dot = false;
+    for (; *s; ++s) {
+        if (*s == '.' && !dot) {
+            dot = true;
+            continue;
+        }
+        if (*s < '0' || *s > '9') break;
+        if (mant < MANT_MAX) {
+            mant = mant * 10 + (*s - '0');
+            if (dot) ++frac_digits;
+        } else if (!dot && int_scale < 18) {
+            ++int_scale;
+        }
+    }
+    double v = static_cast<double>(mant);
+    if (int_scale) v *= POW10[int_scale];
+    if (frac_digits) v /= POW10[frac_digits];
+    return neg ? -v : v;
+}
 
 NMEAGPS::NMEAGPS(hal::UARTDevice* uart, hal::Time* time) : _uart(uart), _time(time) {}
 
@@ -22,7 +58,7 @@ bool NMEAGPS::init() {
 
 double NMEAGPS::convert_nmea_coord(const char* coord, char dir) {
     if (!coord || !*coord) return 0.0;
-    const double raw = std::strtod(coord, nullptr);
+    const double raw = parse_decimal(coord);
     const int degrees = static_cast<int>(raw / 100.0);
     const double minutes = raw - (degrees * 100.0);
     double decimal = degrees + (minutes / 60.0);
@@ -54,14 +90,14 @@ void NMEAGPS::parse_gga(char* const* f, size_t n) {
     if (n < 10) return;
     const int fix_qual = std::atoi(f[6]);
     _data.satellites = static_cast<uint8_t>(std::atoi(f[7]));
-    if (*f[8]) _data.hdop = std::strtof(f[8], nullptr);
+    if (*f[8]) _data.hdop = static_cast<float>(parse_decimal(f[8]));
     if (fix_qual > 0) {
         _data.has_fix = true;
         // GGA can't tell 2D from 3D; trust GSA when the receiver sends it.
         _data.fix_type = _have_gsa ? _gsa_fix_type : 3;
         if (*f[2] && *f[3]) _data.latitude_deg = convert_nmea_coord(f[2], f[3][0]);
         if (*f[4] && *f[5]) _data.longitude_deg = convert_nmea_coord(f[4], f[5][0]);
-        if (*f[9]) _data.altitude_msl_m = std::strtof(f[9], nullptr);
+        if (*f[9]) _data.altitude_msl_m = static_cast<float>(parse_decimal(f[9]));
     } else {
         _data.has_fix = false;
         _data.fix_type = 0;
@@ -80,8 +116,8 @@ void NMEAGPS::parse_rmc(char* const* f, size_t n) {
         return;
     }
     _data.has_fix = true;
-    if (*f[7]) _data.speed_m_s = std::strtof(f[7], nullptr) * 0.514444f;
-    if (*f[8]) _data.ground_course_deg = std::strtof(f[8], nullptr);
+    if (*f[7]) _data.speed_m_s = static_cast<float>(parse_decimal(f[7])) * 0.514444f;
+    if (*f[8]) _data.ground_course_deg = static_cast<float>(parse_decimal(f[8]));
     const float course = _data.ground_course_deg * 0.0174532925f;
     _data.velocity_ned = math::Vector3f(_data.speed_m_s * std::cos(course), _data.speed_m_s * std::sin(course), 0.0f);
     _data.has_velocity_ned = false; // horizontal only
@@ -94,7 +130,7 @@ void NMEAGPS::parse_gsa(char* const* f, size_t n) {
     _have_gsa = true;
     _gsa_fix_type = static_cast<uint8_t>(t >= 2 && t <= 3 ? t : 0);
     if (_data.has_fix) _data.fix_type = _gsa_fix_type;
-    if (n > 16 && *f[16]) _data.hdop = std::strtof(f[16], nullptr);
+    if (n > 16 && *f[16]) _data.hdop = static_cast<float>(parse_decimal(f[16]));
 }
 
 void NMEAGPS::parse_sentence(const char* line) {

@@ -5,32 +5,33 @@ namespace vehicles {
 
 VehicleManager::VehicleManager(hal::HAL* hal, VehicleType initial_type)
     : _hal(hal),
-      _active_type(initial_type),
+      _active_type(vehicle_compiled(initial_type) ? initial_type : default_vehicle_type()),
       _sensors(std::make_unique<drivers::SensorManager>(hal)),
       _fusion(std::make_unique<fusion::SensorFusion>(_sensors.get())),
       _controller_state_sub(_state_topic.subscribe()),
       _mixer_demands_sub(_demands_topic.subscribe()) {
     _topics.add(_state_topic);
     _topics.add(_demands_topic);
-    instantiate_vehicle(initial_type);
+    instantiate_vehicle(_active_type);
 }
 
 void VehicleManager::instantiate_vehicle(VehicleType type) {
-    _active_type = type;
     std::unique_ptr<VehicleBase> previous = std::move(_active_vehicle);
+    // Only the compiled-in types can be built (the others' code is not in the image).
+    if (!vehicle_compiled(type)) type = default_vehicle_type();
+    _active_type = type;
     switch (type) {
         case VehicleType::UGV_GROUND_ROVER:
-            _active_vehicle = std::make_unique<UGVVehicle>(_hal);
+            if constexpr (cfg::VEHICLE_UGV) _active_vehicle = std::make_unique<UGVVehicle>(_hal);
             break;
         case VehicleType::ROV_SUBMARINE:
-            _active_vehicle = std::make_unique<ROVVehicle>(_hal);
+            if constexpr (cfg::VEHICLE_ROV) _active_vehicle = std::make_unique<ROVVehicle>(_hal);
             break;
         case VehicleType::USV_SURFACE_BOAT:
-            _active_vehicle = std::make_unique<USVVehicle>(_hal);
+            if constexpr (cfg::VEHICLE_USV) _active_vehicle = std::make_unique<USVVehicle>(_hal);
             break;
         case VehicleType::UAV_MULTICOPTER:
-        default:
-            _active_vehicle = std::make_unique<UAVVehicle>(_hal);
+            if constexpr (cfg::VEHICLE_UAV) _active_vehicle = std::make_unique<UAVVehicle>(_hal);
             break;
     }
     _nav.stop();   // a mission in progress belongs to the old profile's mode
@@ -79,6 +80,10 @@ bool VehicleManager::switch_vehicle(VehicleType new_type, std::string& reason) {
         reason = "Already running requested vehicle profile";
         return true;
     }
+    if (!vehicle_compiled(new_type)) {
+        reason = "Refused: that vehicle type is not compiled into this firmware";
+        return false;
+    }
 
     // Safety interlock: refuse while armed. Silently disarming here would cut the
     // motors of a flying multicopter (or a sub at depth) on a single bad command.
@@ -105,6 +110,7 @@ void VehicleManager::set_user_inputs(float roll, float pitch, float yaw, float t
 }
 
 bool VehicleManager::configure_rov_thrusters(uint8_t count, ROVLayout layout) {
+    if (!vehicle_compiled(VehicleType::ROV_SUBMARINE)) return false;   // no ROV in this build
     if (is_armed()) return false; // changing the allocation matrix under running thrusters is unsafe
     if (_active_type != VehicleType::ROV_SUBMARINE) {
         std::string reason;
@@ -112,14 +118,16 @@ bool VehicleManager::configure_rov_thrusters(uint8_t count, ROVLayout layout) {
             return false;
         }
     }
-    auto* rov = dynamic_cast<ROVVehicle*>(_active_vehicle.get());
-    if (rov) {
-        return rov->set_thruster_count(count, layout);
+    if constexpr (cfg::VEHICLE_ROV) {
+        if (auto* rov = dynamic_cast<ROVVehicle*>(_active_vehicle.get())) {
+            return rov->set_thruster_count(count, layout);
+        }
     }
     return false;
 }
 
 bool VehicleManager::configure_uav_rotors(uint8_t count) {
+    if (!vehicle_compiled(VehicleType::UAV_MULTICOPTER)) return false;   // no multicopter in this build
     if (is_armed()) return false; // changing the motor layout in flight is unsafe
     if (_active_type != VehicleType::UAV_MULTICOPTER) {
         std::string reason;
@@ -127,9 +135,10 @@ bool VehicleManager::configure_uav_rotors(uint8_t count) {
             return false;
         }
     }
-    auto* uav = dynamic_cast<UAVVehicle*>(_active_vehicle.get());
-    if (uav) {
-        return uav->set_rotor_count(count);
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (auto* uav = dynamic_cast<UAVVehicle*>(_active_vehicle.get())) {
+            return uav->set_rotor_count(count);
+        }
     }
     return false;
 }

@@ -55,6 +55,8 @@ private:
 public:
     /** ddmm.mmmm + hemisphere -> signed decimal degrees (exposed for tests). */
     static double convert_nmea_coord(const char* coord, char dir);
+    /** Plain decimal number ("4807.038", "-12.5") without strtod; 0 for an empty field. */
+    static double parse_decimal(const char* s);
     /** XOR checksum between '$' and '*' matches the two hex digits after '*'. */
     static bool checksum_ok(const char* line);
 };

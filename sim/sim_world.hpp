@@ -62,8 +62,10 @@ public:
         _body = _external ? std::unique_ptr<SimBody>(std::make_unique<ExternalBody>()) : make_body(type, frame);
         if (auto* quad = dynamic_cast<QuadModel*>(_body.get())) {
             // Hexa, octa, ...: take the motor layout from the firmware's own mixer.
-            auto* uav = dynamic_cast<vehicles::UAVVehicle*>(_vm.get_active_vehicle());
-            if (uav && uav->get_matrix_mixer()) quad->configure_frame(*uav->get_matrix_mixer());
+            if constexpr (cfg::VEHICLE_UAV) {
+                auto* uav = dynamic_cast<vehicles::UAVVehicle*>(_vm.get_active_vehicle());
+                if (uav && uav->get_matrix_mixer()) quad->configure_frame(*uav->get_matrix_mixer());
+            }
         }
         _body->place(n, e, yaw);
         _type = type;

@@ -1,5 +1,6 @@
 #include "comms/vehicle_params.hpp"
 #include <algorithm>
+#include "system/build_config.hpp"
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -25,7 +26,7 @@ struct PidParam {
 };
 
 // Defaults mirror UAVVehicle::setup_pids(); the live UAV's gains win if present.
-const PidParam PID_PARAMS[] = {
+[[maybe_unused]] const PidParam PID_PARAMS[] = {
     {"MC_ROLL_P",       UAVPid::ROLL_ANGLE,  Gain::P, 4.5f,   20.0f},
     {"MC_PITCH_P",      UAVPid::PITCH_ANGLE, Gain::P, 4.5f,   20.0f},
     {"MC_ROLLRATE_P",   UAVPid::ROLL_RATE,   Gain::P, 0.15f,  2.0f},
@@ -42,12 +43,19 @@ const PidParam PID_PARAMS[] = {
     {"MC_CLIMB_D",      UAVPid::CLIMB_RATE,  Gain::D, 0.02f,  0.5f},
 };
 
-UAVVehicle* active_uav(VehicleManager& vm) { return dynamic_cast<UAVVehicle*>(vm.get_active_vehicle()); }
-vehicles::ROVVehicle* active_rov(VehicleManager& vm) {
-    return dynamic_cast<vehicles::ROVVehicle*>(vm.get_active_vehicle());
+// The active vehicle as a multicopter / ROV, or nullptr. Only call these inside
+// `if constexpr (cfg::VEHICLE_UAV / VEHICLE_ROV)`: without that vehicle in the
+// build its class has no code to call (see system/build_config.hpp).
+[[maybe_unused]] UAVVehicle* active_uav(VehicleManager& vm) {
+    if constexpr (cfg::VEHICLE_UAV) return dynamic_cast<UAVVehicle*>(vm.get_active_vehicle());
+    else return nullptr;
+}
+[[maybe_unused]] vehicles::ROVVehicle* active_rov(VehicleManager& vm) {
+    if constexpr (cfg::VEHICLE_ROV) return dynamic_cast<vehicles::ROVVehicle*>(vm.get_active_vehicle());
+    else return nullptr;
 }
 
-float read_gain(const math::PID& pid, Gain g) {
+[[maybe_unused]] float read_gain(const math::PID& pid, Gain g) {
     const auto& c = pid.config();
     return g == Gain::P ? c.kp : g == Gain::I ? c.ki : c.kd;
 }
@@ -81,20 +89,32 @@ bool set_vehicle_mode(VehicleManager& vm, uint32_t mode, const char** why) {
         if (why) *why = "mode not available on this vehicle";
         return false;
     }
-    if (auto* u = dynamic_cast<UAVVehicle*>(v)) return u->set_mode(static_cast<vehicles::UAVFlightMode>(mode), why);
-    if (auto* g = dynamic_cast<vehicles::UGVVehicle*>(v)) return g->set_mode(static_cast<vehicles::UGVMode>(mode), why);
-    if (auto* r = dynamic_cast<vehicles::ROVVehicle*>(v)) {
-        r->set_mode(static_cast<vehicles::ROVMode>(mode));
-        return true;
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (auto* u = dynamic_cast<UAVVehicle*>(v)) return u->set_mode(static_cast<vehicles::UAVFlightMode>(mode), why);
+    }
+    if constexpr (cfg::UGV_CODE) {
+        if (auto* g = dynamic_cast<vehicles::UGVVehicle*>(v)) return g->set_mode(static_cast<vehicles::UGVMode>(mode), why);
+    }
+    if constexpr (cfg::VEHICLE_ROV) {
+        if (auto* r = dynamic_cast<vehicles::ROVVehicle*>(v)) {
+            r->set_mode(static_cast<vehicles::ROVMode>(mode));
+            return true;
+        }
     }
     return false;
 }
 
 uint32_t get_vehicle_mode(VehicleManager& vm) {
     auto* v = vm.get_active_vehicle();
-    if (auto* u = dynamic_cast<UAVVehicle*>(v)) return static_cast<uint32_t>(u->get_mode());
-    if (auto* g = dynamic_cast<vehicles::UGVVehicle*>(v)) return static_cast<uint32_t>(g->get_mode());
-    if (auto* r = dynamic_cast<vehicles::ROVVehicle*>(v)) return static_cast<uint32_t>(r->get_mode());
+    if constexpr (cfg::VEHICLE_UAV) {
+        if (auto* u = dynamic_cast<UAVVehicle*>(v)) return static_cast<uint32_t>(u->get_mode());
+    }
+    if constexpr (cfg::UGV_CODE) {
+        if (auto* g = dynamic_cast<vehicles::UGVVehicle*>(v)) return static_cast<uint32_t>(g->get_mode());
+    }
+    if constexpr (cfg::VEHICLE_ROV) {
+        if (auto* r = dynamic_cast<vehicles::ROVVehicle*>(v)) return static_cast<uint32_t>(r->get_mode());
+    }
     return 0;
 }
 
@@ -141,26 +161,31 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
             std::string reason;
             return m->switch_vehicle(static_cast<VehicleType>(static_cast<int>(v)), reason);
         });
-    store.add_live("UAV_ROTORS", T::INT32, 3, 16,
-        [m] { auto* u = active_uav(*m); return u ? static_cast<float>(u->get_rotor_count()) : 4.0f; },
-        [m](float v) {
-            auto* u = active_uav(*m);
-            if (!u || m->is_armed()) return false;
-            return u->set_rotor_count(static_cast<uint8_t>(v));
+    // Parameters of one vehicle type only exist in builds that contain it.
+    if constexpr (cfg::VEHICLE_UAV) {
+        store.add_live("UAV_ROTORS", T::INT32, 3, 16,
+            [m] { auto* u = active_uav(*m); return u ? static_cast<float>(u->get_rotor_count()) : 4.0f; },
+            [m](float v) {
+                auto* u = active_uav(*m);
+                if (!u || m->is_armed()) return false;
+                return u->set_rotor_count(static_cast<uint8_t>(v));
+            });
+        // 1 = detect a dead motor in flight and re-allocate control to the others
+        // (see control/motor_failure_detector.hpp), 0 = off.
+        store.add("MOT_FAIL_DETECT", T::INT32, 1.0f, 0, 1, [m](float v) {
+            if (auto* u = active_uav(*m)) u->set_motor_failure_detection(v >= 0.5f);
+            return true;
         });
-    // 1 = detect a dead motor in flight and re-allocate control to the others
-    // (see control/motor_failure_detector.hpp), 0 = off.
-    store.add("MOT_FAIL_DETECT", T::INT32, 1.0f, 0, 1, [m](float v) {
-        if (auto* u = active_uav(*m)) u->set_motor_failure_detection(v >= 0.5f);
-        return true;
-    });
-    store.add_live("ROV_THRUSTERS", T::INT32, 2, 16,
-        [m] { auto* r = active_rov(*m); return r ? static_cast<float>(r->get_thruster_count()) : 6.0f; },
-        [m](float v) {
-            auto* r = active_rov(*m);
-            if (!r || m->is_armed()) return false;
-            return r->set_thruster_count(static_cast<uint8_t>(v));
-        });
+    }
+    if constexpr (cfg::VEHICLE_ROV) {
+        store.add_live("ROV_THRUSTERS", T::INT32, 2, 16,
+            [m] { auto* r = active_rov(*m); return r ? static_cast<float>(r->get_thruster_count()) : 6.0f; },
+            [m](float v) {
+                auto* r = active_rov(*m);
+                if (!r || m->is_armed()) return false;
+                return r->set_thruster_count(static_cast<uint8_t>(v));
+            });
+    }
 
     // ---- failsafe (applies to whichever vehicle is active) ----
     const auto* veh = vm.get_active_vehicle();
@@ -184,10 +209,12 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
 
     // RC loss / low battery with a good GPS position: 1 = return home and land (default),
     // 0 = land where it is.
-    store.add("FS_RTL", T::INT32, 1.0f, 0, 1, [m](float v) {
-        if (auto* u = active_uav(*m)) u->set_failsafe_rtl(v >= 0.5f);
-        return true;
-    });
+    if constexpr (cfg::VEHICLE_UAV) {
+        store.add("FS_RTL", T::INT32, 1.0f, 0, 1, [m](float v) {
+            if (auto* u = active_uav(*m)) u->set_failsafe_rtl(v >= 0.5f);
+            return true;
+        });
+    }
 
     // ---- predictive failsafe (shared by every profile; control/predictive_failsafe.hpp) ----
     control::PredictiveFailsafe* pf = &vm.get_predictor();
@@ -239,105 +266,107 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
     nav_param("VLAND_WAIT", nc.vland_wait_s, 0.0f, 60.0f, &nav::Navigator::Config::vland_wait_s);
     nav_param("VLAND_TIMEOUT", nc.vland_timeout_s, 0.2f, 10.0f, &nav::Navigator::Config::vland_timeout_s);
     // Position controller gains (multicopter POS_HOLD / AUTO)
-    UAVVehicle* u0 = active_uav(vm);
-    const UAVVehicle::PosGains pg = u0 ? u0->pos_gains() : UAVVehicle::PosGains{};
-    store.add("WPNAV_POS_P", T::FLOAT, pg.pos_p, 0.1f, 5.0f, [m](float v) {
-        if (auto* u = active_uav(*m)) u->pos_gains().pos_p = v;
-        return true;
-    });
-    store.add("WPNAV_VEL_P", T::FLOAT, pg.vel_p, 0.1f, 10.0f, [m](float v) {
-        if (auto* u = active_uav(*m)) u->pos_gains().vel_p = v;
-        return true;
-    });
-    store.add("WPNAV_VEL_I", T::FLOAT, pg.vel_i, 0.0f, 5.0f, [m](float v) {
-        if (auto* u = active_uav(*m)) u->pos_gains().vel_i = v;
-        return true;
-    });
-
-    // ---- multicopter tuning (stored; applied whenever a UAV is active) ----
-    UAVVehicle* uav = active_uav(vm);
-    store.add("MC_HOVER_THR", T::FLOAT, uav ? uav->get_hover_throttle() : 0.5f, 0.15f, 0.85f, [m](float v) {
-        if (auto* u = active_uav(*m)) u->set_hover_throttle(v);
-        return true;
-    });
-    for (const PidParam& p : PID_PARAMS) {
-        const float def = uav ? read_gain(uav->pid(p.loop), p.gain) : p.fallback;
-        const UAVPid loop = p.loop;
-        const Gain gain = p.gain;
-        store.add(p.name, T::FLOAT, def, 0.0f, p.max, [m, loop, gain](float v) {
-            if (auto* u = active_uav(*m)) {
-                math::PID& pid = u->pid(loop);
-                const auto c = pid.config();
-                pid.set_gains(gain == Gain::P ? v : c.kp, gain == Gain::I ? v : c.ki,
-                              gain == Gain::D ? v : c.kd, c.kff);
-            }
+    if constexpr (cfg::VEHICLE_UAV) {
+        UAVVehicle* u0 = active_uav(vm);
+        const UAVVehicle::PosGains pg = u0 ? u0->pos_gains() : UAVVehicle::PosGains{};
+        store.add("WPNAV_POS_P", T::FLOAT, pg.pos_p, 0.1f, 5.0f, [m](float v) {
+            if (auto* u = active_uav(*m)) u->pos_gains().pos_p = v;
             return true;
         });
-    }
-
-    // ---- multicopter gyro filtering (control/gyro_filter.hpp) ----
-    // Static notch, RPM-tracking harmonic notch and low-pass in front of the rate
-    // PIDs. Whatever is configured, the chain's phase lag at GYRO_XOVER_HZ is held
-    // under GYRO_LAG_MAX: filters that would cost too much phase margin are
-    // narrowed, moved up or switched off (and the GCS is told).
-    using GF = control::GyroFilterBank::Config;
-    const GF gf = uav ? uav->gyro_filters().config() : GF{};
-    auto gyro_param = [&store, m](const char* name, ParamStore::Type type, float def, float lo, float hi,
-                                  void (*set)(GF&, float)) {
-        store.add(name, type, def, lo, hi, [m, set](float v) {
-            if (auto* u = active_uav(*m)) {
-                GF c = u->gyro_filters().config();
-                set(c, v);
-                u->gyro_filters().configure(c);
-            }
+        store.add("WPNAV_VEL_P", T::FLOAT, pg.vel_p, 0.1f, 10.0f, [m](float v) {
+            if (auto* u = active_uav(*m)) u->pos_gains().vel_p = v;
             return true;
         });
-    };
-    gyro_param("GYRO_LPF_HZ", T::FLOAT, gf.lpf_hz, 0.0f, 500.0f, [](GF& c, float v) { c.lpf_hz = v; });
-    gyro_param("GYRO_NOTCH_HZ", T::FLOAT, gf.notch_hz, 0.0f, 500.0f, [](GF& c, float v) { c.notch_hz = v; });
-    gyro_param("GYRO_NOTCH_BW", T::FLOAT, gf.notch_bw_hz, 0.0f, 250.0f, [](GF& c, float v) { c.notch_bw_hz = v; });
-    // Harmonic notch: 1 = follow the motors (ESC telemetry, else throttle x GYRO_HNTCH_REF).
-    gyro_param("GYRO_HNTCH_EN", T::INT32, gf.hnotch_enable ? 1.0f : 0.0f, 0.0f, 1.0f,
-               [](GF& c, float v) { c.hnotch_enable = v >= 0.5f; });
-    gyro_param("GYRO_HNTCH_REF", T::FLOAT, gf.hnotch_ref_hz, 0.0f, 500.0f, [](GF& c, float v) { c.hnotch_ref_hz = v; });
-    gyro_param("GYRO_HNTCH_HMNC", T::INT32, gf.hnotch_harmonics, 1.0f, 7.0f,
-               [](GF& c, float v) { c.hnotch_harmonics = static_cast<uint8_t>(v); });
-    gyro_param("GYRO_HNTCH_BW", T::FLOAT, gf.hnotch_bw_ratio, 0.05f, 1.0f, [](GF& c, float v) { c.hnotch_bw_ratio = v; });
-    gyro_param("GYRO_HNTCH_MIN", T::FLOAT, gf.hnotch_min_hz, 5.0f, 200.0f, [](GF& c, float v) { c.hnotch_min_hz = v; });
-    // Phase-lag budget: rate-loop crossover frequency and the most lag the filters may add there.
-    gyro_param("GYRO_XOVER_HZ", T::FLOAT, gf.crossover_hz, 1.0f, 100.0f, [](GF& c, float v) { c.crossover_hz = v; });
-    gyro_param("GYRO_LAG_MAX", T::FLOAT, gf.max_lag_deg, 0.0f, 90.0f, [](GF& c, float v) { c.max_lag_deg = v; });
-
-    // ---- in-flight adaptive gain tuning (multicopter; vehicles/uav/uav_vehicle.hpp) ----
-    // ATUNE_ENABLE 1: the rate and climb loops adapt their gains around the saved MC_*
-    // gains in flight (bounded, fallback to the saved gains). ATUNE_SAVE 1 (disarmed,
-    // after a flight): write the gains the last flight ended with into the MC_* gains.
-    const UAVVehicle::TuneConfig tc = uav ? uav->tune_config() : UAVVehicle::TuneConfig{};
-    store.add("ATUNE_ENABLE", T::INT32, 0.0f, 0, 1, [m](float v) {
-        if (auto* u = active_uav(*m)) u->set_adaptive_tuning(v >= 0.5f);
-        return true;
-    });
-    auto tune_param = [&store, m](const char* name, float def, float lo, float hi, float UAVVehicle::TuneConfig::*field) {
-        store.add(name, T::FLOAT, def, lo, hi, [m, field](float v) {
-            if (auto* u = active_uav(*m)) {
-                if (u->is_armed()) return false;   // re-anchoring mid-flight would jump the gains
-                auto c = u->tune_config();
-                c.*field = v;
-                u->set_tune_config(c);
-            }
+        store.add("WPNAV_VEL_I", T::FLOAT, pg.vel_i, 0.0f, 5.0f, [m](float v) {
+            if (auto* u = active_uav(*m)) u->pos_gains().vel_i = v;
             return true;
         });
-    };
-    tune_param("ATUNE_RP_BW", tc.rp_bw, 5.0f, 100.0f, &UAVVehicle::TuneConfig::rp_bw);
-    tune_param("ATUNE_Y_BW", tc.yaw_bw, 1.0f, 40.0f, &UAVVehicle::TuneConfig::yaw_bw);
-    tune_param("ATUNE_Z_BW", tc.z_bw, 1.0f, 30.0f, &UAVVehicle::TuneConfig::z_bw);
-    tune_param("ATUNE_MIN", tc.min_scale, 0.1f, 1.0f, &UAVVehicle::TuneConfig::min_scale);
-    tune_param("ATUNE_MAX", tc.max_scale, 1.0f, 10.0f, &UAVVehicle::TuneConfig::max_scale);
-    const int save_idx = store.add("ATUNE_SAVE", T::INT32, 0.0f, 0, 1, [m](float v) {
-        // A request, acted on by sync_learned_params() once disarmed.
-        return v < 0.5f || !m->is_armed();
-    });
-    if (save_idx >= 0) store.set_persistent(static_cast<size_t>(save_idx), false);
+
+        // ---- multicopter tuning (stored; applied whenever a UAV is active) ----
+        UAVVehicle* uav = active_uav(vm);
+        store.add("MC_HOVER_THR", T::FLOAT, uav ? uav->get_hover_throttle() : 0.5f, 0.15f, 0.85f, [m](float v) {
+            if (auto* u = active_uav(*m)) u->set_hover_throttle(v);
+            return true;
+        });
+        for (const PidParam& p : PID_PARAMS) {
+            const float def = uav ? read_gain(uav->pid(p.loop), p.gain) : p.fallback;
+            const UAVPid loop = p.loop;
+            const Gain gain = p.gain;
+            store.add(p.name, T::FLOAT, def, 0.0f, p.max, [m, loop, gain](float v) {
+                if (auto* u = active_uav(*m)) {
+                    math::PID& pid = u->pid(loop);
+                    const auto c = pid.config();
+                    pid.set_gains(gain == Gain::P ? v : c.kp, gain == Gain::I ? v : c.ki,
+                                  gain == Gain::D ? v : c.kd, c.kff);
+                }
+                return true;
+            });
+        }
+
+        // ---- multicopter gyro filtering (control/gyro_filter.hpp) ----
+        // Static notch, RPM-tracking harmonic notch and low-pass in front of the rate
+        // PIDs. Whatever is configured, the chain's phase lag at GYRO_XOVER_HZ is held
+        // under GYRO_LAG_MAX: filters that would cost too much phase margin are
+        // narrowed, moved up or switched off (and the GCS is told).
+        using GF = control::GyroFilterBank::Config;
+        const GF gf = uav ? uav->gyro_filters().config() : GF{};
+        auto gyro_param = [&store, m](const char* name, ParamStore::Type type, float def, float lo, float hi,
+                                      void (*set)(GF&, float)) {
+            store.add(name, type, def, lo, hi, [m, set](float v) {
+                if (auto* u = active_uav(*m)) {
+                    GF c = u->gyro_filters().config();
+                    set(c, v);
+                    u->gyro_filters().configure(c);
+                }
+                return true;
+            });
+        };
+        gyro_param("GYRO_LPF_HZ", T::FLOAT, gf.lpf_hz, 0.0f, 500.0f, [](GF& c, float v) { c.lpf_hz = v; });
+        gyro_param("GYRO_NOTCH_HZ", T::FLOAT, gf.notch_hz, 0.0f, 500.0f, [](GF& c, float v) { c.notch_hz = v; });
+        gyro_param("GYRO_NOTCH_BW", T::FLOAT, gf.notch_bw_hz, 0.0f, 250.0f, [](GF& c, float v) { c.notch_bw_hz = v; });
+        // Harmonic notch: 1 = follow the motors (ESC telemetry, else throttle x GYRO_HNTCH_REF).
+        gyro_param("GYRO_HNTCH_EN", T::INT32, gf.hnotch_enable ? 1.0f : 0.0f, 0.0f, 1.0f,
+                   [](GF& c, float v) { c.hnotch_enable = v >= 0.5f; });
+        gyro_param("GYRO_HNTCH_REF", T::FLOAT, gf.hnotch_ref_hz, 0.0f, 500.0f, [](GF& c, float v) { c.hnotch_ref_hz = v; });
+        gyro_param("GYRO_HNTCH_HMNC", T::INT32, gf.hnotch_harmonics, 1.0f, 7.0f,
+                   [](GF& c, float v) { c.hnotch_harmonics = static_cast<uint8_t>(v); });
+        gyro_param("GYRO_HNTCH_BW", T::FLOAT, gf.hnotch_bw_ratio, 0.05f, 1.0f, [](GF& c, float v) { c.hnotch_bw_ratio = v; });
+        gyro_param("GYRO_HNTCH_MIN", T::FLOAT, gf.hnotch_min_hz, 5.0f, 200.0f, [](GF& c, float v) { c.hnotch_min_hz = v; });
+        // Phase-lag budget: rate-loop crossover frequency and the most lag the filters may add there.
+        gyro_param("GYRO_XOVER_HZ", T::FLOAT, gf.crossover_hz, 1.0f, 100.0f, [](GF& c, float v) { c.crossover_hz = v; });
+        gyro_param("GYRO_LAG_MAX", T::FLOAT, gf.max_lag_deg, 0.0f, 90.0f, [](GF& c, float v) { c.max_lag_deg = v; });
+
+        // ---- in-flight adaptive gain tuning (multicopter; vehicles/uav/uav_vehicle.hpp) ----
+        // ATUNE_ENABLE 1: the rate and climb loops adapt their gains around the saved MC_*
+        // gains in flight (bounded, fallback to the saved gains). ATUNE_SAVE 1 (disarmed,
+        // after a flight): write the gains the last flight ended with into the MC_* gains.
+        const UAVVehicle::TuneConfig tc = uav ? uav->tune_config() : UAVVehicle::TuneConfig{};
+        store.add("ATUNE_ENABLE", T::INT32, 0.0f, 0, 1, [m](float v) {
+            if (auto* u = active_uav(*m)) u->set_adaptive_tuning(v >= 0.5f);
+            return true;
+        });
+        auto tune_param = [&store, m](const char* name, float def, float lo, float hi, float UAVVehicle::TuneConfig::*field) {
+            store.add(name, T::FLOAT, def, lo, hi, [m, field](float v) {
+                if (auto* u = active_uav(*m)) {
+                    if (u->is_armed()) return false;   // re-anchoring mid-flight would jump the gains
+                    auto c = u->tune_config();
+                    c.*field = v;
+                    u->set_tune_config(c);
+                }
+                return true;
+            });
+        };
+        tune_param("ATUNE_RP_BW", tc.rp_bw, 5.0f, 100.0f, &UAVVehicle::TuneConfig::rp_bw);
+        tune_param("ATUNE_Y_BW", tc.yaw_bw, 1.0f, 40.0f, &UAVVehicle::TuneConfig::yaw_bw);
+        tune_param("ATUNE_Z_BW", tc.z_bw, 1.0f, 30.0f, &UAVVehicle::TuneConfig::z_bw);
+        tune_param("ATUNE_MIN", tc.min_scale, 0.1f, 1.0f, &UAVVehicle::TuneConfig::min_scale);
+        tune_param("ATUNE_MAX", tc.max_scale, 1.0f, 10.0f, &UAVVehicle::TuneConfig::max_scale);
+        const int save_idx = store.add("ATUNE_SAVE", T::INT32, 0.0f, 0, 1, [m](float v) {
+            // A request, acted on by sync_learned_params() once disarmed.
+            return v < 0.5f || !m->is_armed();
+        });
+        if (save_idx >= 0) store.set_persistent(static_cast<size_t>(save_idx), false);
+    }   // cfg::VEHICLE_UAV
 
     // ---- attitude estimation (shared by every vehicle; drag model is multicopter-only) ----
     fusion::SensorFusion* f = vm.get_fusion();
@@ -396,21 +425,23 @@ void save_tuned_gains(ParamStore& store, vehicles::VehicleManager& vm) {
     const int req = store.find("ATUNE_SAVE");
     if (req < 0 || store.value(static_cast<size_t>(req)) < 0.5f) return;
     store.set(static_cast<size_t>(req), 0.0f);   // one-shot
-    UAVVehicle* u = active_uav(vm);
-    if (!u || !u->learned_gains_available()) {
-        if (u) u->notify("Tune: nothing learned to save");
-        return;
+    if constexpr (cfg::VEHICLE_UAV) {   // (the parameter only exists with multicopter code)
+        UAVVehicle* u = active_uav(vm);
+        if (!u || !u->learned_gains_available()) {
+            if (u) u->notify("Tune: nothing learned to save");
+            return;
+        }
+        for (const PidParam& p : PID_PARAMS) {
+            const float s = u->tune_scale(p.loop);
+            if (std::fabs(s - 1.0f) < 1e-3f) continue;
+            const int i = store.find(p.name);
+            if (i < 0) continue;
+            const float v = std::clamp(store.value(static_cast<size_t>(i)) * s, 0.0f, p.max);
+            store.set(static_cast<size_t>(i), v);
+        }
+        u->clear_learned_tuning();
+        u->notify("Tune: learned gains saved");
     }
-    for (const PidParam& p : PID_PARAMS) {
-        const float s = u->tune_scale(p.loop);
-        if (std::fabs(s - 1.0f) < 1e-3f) continue;
-        const int i = store.find(p.name);
-        if (i < 0) continue;
-        const float v = std::clamp(store.value(static_cast<size_t>(i)) * s, 0.0f, p.max);
-        store.set(static_cast<size_t>(i), v);
-    }
-    u->clear_learned_tuning();
-    u->notify("Tune: learned gains saved");
 }
 } // namespace
 
