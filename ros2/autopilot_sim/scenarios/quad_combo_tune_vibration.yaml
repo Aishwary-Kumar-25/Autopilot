@@ -1,0 +1,41 @@
+name: quad_combo_tune_vibration
+description: >
+  Integration: motor vibration on the gyro, the RPM notch on, and adaptive tuning on
+  with soft gains. The tuner must not read the vibration as an oscillation of the loop
+  (it used to cut the gains to 60 %): it watches the same notch-filtered rates as the
+  rate loop. With this much vibration it doesn't find a clean enough fit to raise the
+  gains either, so it stays on the saved ones; the notch keeps the motors quiet.
+vehicle: quad
+mode: alt_hold
+duration: 40
+sitl_args: [--esc-telemetry]
+vars:
+  vib: [0.2, 0.4]
+  wind_n: [-2, 2]
+setup:
+  - max_rpm 6000
+  - vibration imu {vib}
+  - wind {wind_n} 0 0
+  - param GYRO_HNTCH_EN 1
+  - param MC_ROLLRATE_P 0.06
+  - param MC_PITCHRATE_P 0.06
+  - param ATUNE_ENABLE 1
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: 12, cmd: sticks 0.3 -0.2 0 0.5}
+  - {t: 13, cmd: sticks -0.3 0.2 0 0.5}
+  - {t: 14, cmd: sticks 0 0 0 0.5}
+  - {t: 20, cmd: sticks 0.3 0.2 0 0.5}
+  - {t: 21, cmd: sticks -0.3 -0.2 0 0.5}
+  - {t: 22, cmd: sticks 0 0 0 0.5}
+checks:
+  - {check: tune, key: state, min: 1, max: 2, from: 3, to: 40}
+  - {check: tune, key: roll, min: 0.95, from: 3, to: 40}       # never cut
+  - {check: tune, key: pitch, min: 0.95, from: 3, to: 40}
+  - {check: value, key: filters.pwm_jitter, from: 25, to: 38, max: 25, mean: true}
+  - {check: value, key: filters.lag_deg, from: 5, to: 38, max: 30}
+  - {check: alt_between, from: 8, to: 40, min: 2.0, max: 9}
+  - {check: failsafe, action: NONE}

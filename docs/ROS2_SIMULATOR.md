@@ -105,7 +105,7 @@ PASS  quad_gps_loss                        2001 samples
 PASS  quad_gps_spoof                       1751 samples
 PASS  quad_hover                           2001 samples
 ...
-NN/NN passed in 30 s
+40/40 passed in 28 s
 ```
 
 | Scenario | Vehicle | What happens | What must hold |
@@ -147,6 +147,9 @@ NN/NN passed in 30 s
 | `quad_vision_land_car` | quad | Same, with the vision safe-landing companion; car placed at random, tree beside it | lands on bare ground clear of both, disarms |
 | `quad_vision_land_rocks` | quad | LAND mode over a random boulder field | finds a gap, lands clear |
 | `quad_vision_rtl_car_at_home` | quad | A car parks on the launch point during the flight; RTL | lands next to the car, not on it |
+| `quad_combo_gyro_drift_compass` | quad | Integration: IMU0's gyro drifts, then compass 1 is disturbed 4 s later | backup estimator takes over and stays, compass 2 takes over, tilt error < 4°, heading error < 8° |
+| `quad_combo_energy_rtl_car_at_home` | quad | Integration: predictive failsafe turns home on energy, a car has parked on the launch point | turns back before 250 m, vision landing next to the car, 15 % reserve intact |
+| `quad_combo_tune_vibration` | quad | Integration: motor vibration, RPM notch and adaptive tuning on together, soft gains | tuner never cuts the gains or falls back on the vibration, notch keeps jitter low, no false motor failure |
 
 The four landing scenarios use obstacles (`world:`) and the companion computer
 (`companion: vision_landing`); see [VISION_LANDING.md](VISION_LANDING.md).
@@ -188,11 +191,11 @@ Checks: `est` (any firmware estimator field, e.g. `{check: est, key: gps_rejecte
 `mission_state` (`state: ACTIVE|PAUSED|COMPLETE`, `by`), `mission_seq` (`min`,
 `by`) and `mode` (`name`, window), and for adaptive tuning `tune` (any
 `tune.<key>`, like `est`) and `max_rate_below` (`deg_s`, window: true roll /
-pitch rate, i.e. no oscillation). `value` checks any telemetry field by its dotted
-path (`{check: value, key: battery.pct, min: 15, from: 10}`, `at`, `any`, `mean`,
-`armed_only`), and `no_failsafe_reason` (`reason: battery`) that the failsafe never
-cited a reason; for vision landing `landed_clear`, `vision_landing` and
-`no_collisions`. Each one is a short
+pitch rate, i.e. no oscillation). `value` also takes `at` (the sample nearest that
+time) and `armed_only`; `no_failsafe_reason` (`reason: battery`) checks that the
+failsafe never cited a reason; `compass` (`name: SIM_MAG|SIM_MAG2`, `key`, like
+`est`) checks one compass's monitor state; and for vision landing `landed_clear`,
+`vision_landing` and `no_collisions`. Each one is a short
 function in `autopilot_sim/scenario.py`, so adding a check is easy.
 
 **Stick meaning** (`sticks roll pitch yaw throttle [forward lateral]`, the same

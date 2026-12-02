@@ -37,7 +37,7 @@ void rot_matrix(const math::Quaternion& q, float R[3][3]) {
 void BackupEkf::reset() {
     _q = math::Quaternion(1, 0, 0, 0);
     _bias = math::Vector3f(0, 0, 0);
-    for (auto& row : _P)
+    for (auto& row : _cov)
         for (float& v : row) v = 0.0f;
     _init = false;
     _test_ratio = 0.0f;
@@ -46,11 +46,11 @@ void BackupEkf::reset() {
 void BackupEkf::init(const math::Quaternion& q, bool reset_bias) {
     _q = q;
     _q.normalize();
-    for (auto& row : _P)
+    for (auto& row : _cov)
         for (float& v : row) v = 0.0f;
-    for (int i = 0; i < 3; ++i) _P[i][i] = INIT_ANGLE_SD * INIT_ANGLE_SD;
+    for (int i = 0; i < 3; ++i) _cov[i][i] = INIT_ANGLE_SD * INIT_ANGLE_SD;
     if (reset_bias || !finite3(_bias)) _bias = math::Vector3f(0, 0, 0);
-    for (int i = 3; i < 6; ++i) _P[i][i] = INIT_BIAS_SD * INIT_BIAS_SD;
+    for (int i = 3; i < 6; ++i) _cov[i][i] = INIT_BIAS_SD * INIT_BIAS_SD;
     _test_ratio = 0.0f;
     _init = true;
 }
@@ -60,12 +60,12 @@ bool BackupEkf::healthy() const {
     if (!std::isfinite(_q.q0) || !std::isfinite(_q.q1) || !std::isfinite(_q.q2) || !std::isfinite(_q.q3)) return false;
     if (!finite3(_bias)) return false;
     for (int i = 0; i < 6; ++i)
-        if (!std::isfinite(_P[i][i]) || _P[i][i] < 0.0f) return false;
+        if (!std::isfinite(_cov[i][i]) || _cov[i][i] < 0.0f) return false;
     return true;
 }
 
 float BackupEkf::tilt_sd() const {
-    return std::sqrt(std::max(0.0f, std::max(_P[0][0], _P[1][1])));
+    return std::sqrt(std::max(0.0f, std::max(_cov[0][0], _cov[1][1])));
 }
 
 void BackupEkf::predict(const math::Vector3f& w, float dt) {
@@ -83,27 +83,27 @@ void BackupEkf::predict(const math::Vector3f& w, float dt) {
     for (int i = 0; i < 6; ++i)
         for (int j = 0; j < 6; ++j) {
             float s = 0.0f;
-            for (int k = 0; k < 6; ++k) s += F[i][k] * _P[k][j];
+            for (int k = 0; k < 6; ++k) s += F[i][k] * _cov[k][j];
             FP[i][j] = s;
         }
     for (int i = 0; i < 6; ++i)
         for (int j = 0; j < 6; ++j) {
             float s = 0.0f;
             for (int k = 0; k < 6; ++k) s += FP[i][k] * F[j][k];
-            _P[i][j] = s;
+            _cov[i][j] = s;
         }
-    for (int i = 0; i < 3; ++i) _P[i][i] += GYRO_NOISE * GYRO_NOISE * dt;
-    for (int i = 3; i < 6; ++i) _P[i][i] += BIAS_WALK * BIAS_WALK * dt;
+    for (int i = 0; i < 3; ++i) _cov[i][i] += GYRO_NOISE * GYRO_NOISE * dt;
+    for (int i = 3; i < 6; ++i) _cov[i][i] += BIAS_WALK * BIAS_WALK * dt;
     // keep symmetric
     for (int i = 0; i < 6; ++i)
-        for (int j = i + 1; j < 6; ++j) _P[i][j] = _P[j][i] = 0.5f * (_P[i][j] + _P[j][i]);
+        for (int j = i + 1; j < 6; ++j) _cov[i][j] = _cov[j][i] = 0.5f * (_cov[i][j] + _cov[j][i]);
 }
 
 float BackupEkf::scalar_update(const float H[6], float y, float r, float dx[6]) {
     float PHt[6];
     for (int i = 0; i < 6; ++i) {
         float s = 0.0f;
-        for (int j = 0; j < 6; ++j) s += _P[i][j] * H[j];
+        for (int j = 0; j < 6; ++j) s += _cov[i][j] * H[j];
         PHt[i] = s;
     }
     float hx = 0.0f, hph = 0.0f;
@@ -127,10 +127,10 @@ float BackupEkf::scalar_update(const float H[6], float y, float r, float dx[6]) 
     for (int i = 0; i < 6; ++i) dx[i] += K[i] * innov;
     // P = P - K (H P)   (H P = PHt^T, P symmetric)
     for (int i = 0; i < 6; ++i)
-        for (int j = 0; j < 6; ++j) _P[i][j] -= K[i] * PHt[j];
+        for (int j = 0; j < 6; ++j) _cov[i][j] -= K[i] * PHt[j];
     for (int i = 0; i < 6; ++i) {
-        if (_P[i][i] < 1e-10f) _P[i][i] = 1e-10f;
-        for (int j = i + 1; j < 6; ++j) _P[i][j] = _P[j][i] = 0.5f * (_P[i][j] + _P[j][i]);
+        if (_cov[i][i] < 1e-10f) _cov[i][i] = 1e-10f;
+        for (int j = i + 1; j < 6; ++j) _cov[i][j] = _cov[j][i] = 0.5f * (_cov[i][j] + _cov[j][i]);
     }
     return nis;
 }

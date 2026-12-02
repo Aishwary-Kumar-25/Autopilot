@@ -36,7 +36,7 @@ void GainAdapter::reset() {
     _primed = false;
     _prime_s = 0.0f;
     _sxx = _sxy = _syy = _n = 0.0f;
-    _e_lp = _osc_ms = _osc_rms = _osc_timer = 0.0f;
+    _e_lp = _e_vlp = _osc_ms = _osc_rms = _osc_timer = 0.0f;
     _e_prev_hp = _cross_rate = 0.0f;
     _osc_active = false;
     _osc_event = false;
@@ -71,8 +71,11 @@ void GainAdapter::update(float u, float y, float y_sp, float dt, bool learn) {
     // that signal is both large (RMS) and keeps reversing (sign changes per second).
     // A stick step or a gust gives one or two reversals and dies out.
     (void)y_sp;
-    _e_lp += lp_alpha(_cfg.osc_hz, dt) * (y - _e_lp);
-    const float ehp = y - _e_lp;
+    // Band: osc_hz..osc_max_hz. Vibration from the motors (tens of Hz and up, what the
+    // notch doesn't take out) is not a loop oscillation and must not cut the gains.
+    _e_vlp += (_cfg.osc_max_hz > 0.0f ? lp_alpha(_cfg.osc_max_hz, dt) : 1.0f) * (y - _e_vlp);
+    _e_lp += lp_alpha(_cfg.osc_hz, dt) * (_e_vlp - _e_lp);
+    const float ehp = _e_vlp - _e_lp;
     constexpr float OSC_RMS_TAU = 0.3f;
     _osc_ms += (ehp * ehp - _osc_ms) * std::min(1.0f, dt / OSC_RMS_TAU);
     _osc_rms = std::sqrt(std::max(_osc_ms, 0.0f));

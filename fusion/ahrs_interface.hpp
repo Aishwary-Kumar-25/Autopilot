@@ -119,6 +119,11 @@ public:
     static constexpr float REF_STALE_S = 5.0f;           // referee unused if not updated this long
     static constexpr uint32_t KIN_ACCEL_MAX_AGE_MS = 500; // GPS acceleration given to the backup
     static constexpr float KIN_ACCEL_MAX = 15.0f;        // m/s^2: larger GPS "accelerations" are glitches
+    // GPS velocity noise grows with HDOP, and differencing it (0.2 s apart) multiplies
+    // it: past this HDOP (or with this few satellites) the GPS acceleration would steer
+    // the backup and the referee more than it informs them, so both run as without GPS.
+    static constexpr float KIN_MAX_HDOP = 2.0f;
+    static constexpr uint8_t KIN_MIN_SATS = 6;
     // Madgwick gain: high right after alignment for fast convergence, then low so
     // sustained manoeuvre accelerations don't pull the attitude toward level.
     static constexpr float BETA_ALIGN = 0.1f;

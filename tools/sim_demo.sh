@@ -37,7 +37,7 @@ step "2/4 Unit and SITL tests (C++)"
 step "3/4 Scenario suite: every scenario once, nominal values"
 python3 -c "import yaml" 2>/dev/null || { echo "missing pyyaml: pip install pyyaml (or sudo apt install python3-yaml)"; exit 1; }
 cd "$ROOT/ros2/autopilot_sim"
-python3 -m autopilot_sim.run_scenarios || true
+python3 -m autopilot_sim.run_scenarios --jobs 4 || true
 echo
 echo "Randomized: the slow-spoof and gust scenarios, 8 runs each (wind, timing, noise vary)"
 python3 -m autopilot_sim.run_scenarios quad_gps_drag quad_wind_gust --runs 8 --jobs 4 | tail -1

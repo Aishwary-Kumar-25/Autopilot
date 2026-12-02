@@ -56,11 +56,11 @@ set(AP_BOARD_DRIVERS MPU6050 QMC5883L NMEA_GPS)   # MPU6050 ICM20689 BMP280 QMC5
 
 | Board | Chip | Vehicles | Drivers | Flash | Static RAM |
 |---|---|---|---|---:|---:|
-| `f405_all` | F405, 1 MB / 128 KB | all four | all | 128.9 KB | 18.2 KB |
-| `f405_multicopter` | F405, 1 MB / 128 KB | multicopter | all | 122.7 KB | 18.2 KB |
-| `f401_quad` | F401CC, 256 KB / 64 KB | multicopter | MPU6050, BMP280, QMC5883L, GPS | 110.3 KB | 18.2 KB |
-| `g474_rov` | G474, 512 KB / 128 KB | ROV | ICM-20689, DroneCAN | 102.0 KB | 18.2 KB |
-| `f411_rover` | F411, 512 KB / 128 KB | rover + boat | MPU6050, QMC5883L, GPS | 91.8 KB | 18.1 KB |
+| `f405_all` | F405, 1 MB / 128 KB | all four | all | 165.1 KB | 19.7 KB |
+| `f405_multicopter` | F405, 1 MB / 128 KB | multicopter | all | 158.6 KB | 19.7 KB |
+| `f401_quad` | F401CC, 256 KB / 64 KB | multicopter | MPU6050, BMP280, QMC5883L, GPS | 146.2 KB | 19.7 KB |
+| `g474_rov` | G474, 512 KB / 128 KB | ROV | ICM-20689, DroneCAN | 125.1 KB | 19.7 KB |
+| `f411_rover` | F411, 512 KB / 128 KB | rover + boat | MPU6050, QMC5883L, GPS | 115.4 KB | 19.7 KB |
 
 Measured with arm-none-eabi-gcc 13.2, `-Os` (MinSizeRel), newlib-nano,
 `--gc-sections`, no exceptions. "Static RAM" is `.data` + `.bss`; the heap used at
@@ -69,8 +69,11 @@ our code, the C/C++ runtime and the stub STM32 HAL, but not ST's startup file an
 HAL library, which add a few KB on a real board.
 
 Before this change there was no firmware target, and the only way to build was
-with everything in: **142.9 KB** (same entry point, old GPS driver). The rover
-board is now **91.8 KB (36% smaller)**.
+with everything in: **142.9 KB** (same entry point, old GPS driver); the rover
+board came to 91.8 KB. The sizes above include the December features: the compass
+monitor, backup estimator, predictive failsafe and vision landing are in every
+image (about 14 KB), the gyro filters and adaptive tuning only with the
+multicopter (about 6 KB). Every board still fits with room to spare.
 
 ### What each module costs
 
@@ -79,10 +82,10 @@ build minus one module at a time:
 
 | Module | Flash |
 |---|---:|
-| Multicopter (UAV controller, motor-failure detection, its parameters) | 14.4 KB |
-| DroneCAN (node, sensors, ESC output) | 10.5 KB |
-| Rover + boat (shared UGV controller) | 3.1 KB |
-| ROV | 3.0 KB |
+| Multicopter (UAV controller, motor-failure detection, gyro filters, adaptive tuning, their parameters) | 27.0 KB |
+| DroneCAN (node, sensors, ESC output) | 10.6 KB |
+| Rover + boat (shared UGV controller) | 3.3 KB |
+| ROV | 3.1 KB |
 | NMEA GPS | 2.6 KB |
 | BMP280 | 2.3 KB |
 | MPU6050 | 1.8 KB |

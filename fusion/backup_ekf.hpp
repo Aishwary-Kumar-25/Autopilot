@@ -69,7 +69,7 @@ public:
 private:
     math::Quaternion _q{1, 0, 0, 0};
     math::Vector3f _bias{0, 0, 0};
-    float _P[6][6]{};
+    float _cov[6][6]{};
     bool _init{false};
     float _test_ratio{0.0f};
 

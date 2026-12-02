@@ -602,7 +602,7 @@ Details, numbers and limits: [BACKUP_ESTIMATOR.md](BACKUP_ESTIMATOR.md).
 
 ---
 
-## Two compasses: cross-checks, failover, in-flight recalibration
+# Two compasses: cross-checks, failover, in-flight recalibration (Suhas's idea)
 
 Suhas's proposal. Full guide: [COMPASS.md](COMPASS.md).
 
@@ -662,7 +662,7 @@ Full guide: [ADAPTIVE_TUNING.md](ADAPTIVE_TUNING.md). Off by default
 
 ---
 
-## Predictive failsafe (Arv's item)
+# Predictive failsafe (Arv's idea)
 
 Full write-up: [PREDICTIVE_FAILSAFE.md](PREDICTIVE_FAILSAFE.md).
 
@@ -747,3 +747,31 @@ Full guide: [BUILD_CONFIG.md](BUILD_CONFIG.md). The team-proposed ArduPilot gap
   passes in reduced builds too. Checked: the default build (22/22), the f405
   multicopter, f411 rover, g474 ROV, boat-only, no-DroneCAN and a minimal
   multicopter configuration on the desktop, plus all five boards for STM32.
+
+---
+
+# Putting the December features together
+
+The eight pieces above (baro fix, priority tiers and gyro notch, backup
+estimator, compasses, adaptive tuning, predictive failsafe, vision landing,
+build options) were written side by side on the same starting point. Stacked
+into one history, each still passed on its own, but flying them together found
+five bugs where one feature broke another:
+
+| Found | Why | Fix |
+|---|---|---|
+| A gyro fault on the main IMU (0.8 rad/s, both IMUs DEGRADED) tipped the quad to 29° before the backup took over (14° before). | The compass monitor checks each compass against the flown attitude. A bad gyro makes that attitude wrong, so within 0.5 s both good compasses were set aside, and with them went the magnetometer rate referee that catches exactly this fault. | The referee takes the compass whenever its sensor works, whatever the monitor says (it only uses field changes over a short window, compared alike for both estimators). It also restarts its window when the compass fails over or an offset is relearned, so the step isn't blamed on a gyro. |
+| `quad_gps_fade` landed 2.8 m from home, and the motor-failure detector fired on the ground. | As the GPS faded (HDOP 5.6, noise 7x), the backup estimator and the referee used GPS velocity differences that were mostly noise. The backup drifted 9°, the referee blamed the (good) primary and switched; the compasses then looked wrong against the bad attitude and the heading wandered 40°. | GPS acceleration for the backup and the referee is only used with HDOP ≤ 2 and 6+ satellites (a receiver that doesn't report them, like DroneCAN Fix2, still counts). Above that both run as they do without GPS. 20/20 randomized now, median 0.4 m from home. |
+| With motor vibration and the RPM notch on, adaptive tuning cut the roll and pitch gains to 60 % ("oscillating"). | The tuner watched the raw gyro, before the notch, and took the vibration for the loop ringing. | The tuner watches the same notch-filtered rates as the rate loop, and its oscillation detector is band-limited to 4-30 Hz. |
+| With vibration and stick doublets, 1-2 runs in 40 declared a healthy motor dead and landed. | The motor-failure detector differentiated the raw gyro: vibration became angular acceleration. | It uses the filtered rates too (the same as before when the filters are off). 0 in 40 now. |
+| The STM32 firmware didn't compile with the backup estimator. | Its covariance was called `_P`, which newlib's `<ctype.h>` defines as a macro. | Renamed. |
+
+Build options: the new UAV-only code (gyro filters, gain adapter) is compiled
+only with `ENABLE_VEHICLE_UAV`, its parameters and simulator telemetry are under
+`if constexpr (cfg::VEHICLE_UAV)`, and every new test declares what it needs, so
+the rover and ROV boards build and pass their tests. The compass monitor, backup
+estimator, predictive failsafe and vision landing are shared by every vehicle and
+stay in every image.
+
+Three scenarios fly the features together: `quad_combo_gyro_drift_compass`,
+`quad_combo_energy_rtl_car_at_home` and `quad_combo_tune_vibration`.

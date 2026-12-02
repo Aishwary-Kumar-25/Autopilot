@@ -1,0 +1,33 @@
+name: quad_combo_gyro_drift_compass
+description: >
+  Integration: the main IMU's gyro drifts (backup estimator must take over) and a few
+  seconds later compass 1 gets a strong body-fixed field (compass monitor must fail
+  over to compass 2). Both protections at once, with the backup flying.
+vehicle: quad
+mode: alt_hold
+duration: 45
+vars:
+  fault_t: [10, 14]
+  gx: [0.15, 0.3]
+  gy: [-0.3, 0.3]
+  bx: [0.15, 0.35]
+  by: [-0.3, 0.3]
+  wind: [0, 4]
+setup:
+  - "wind {wind} 0 0"
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: "{fault_t}", cmd: "gyro_bias imu0 {gx} {gy} 0"}
+  - {t: "{fault_t} + 4", cmd: "mag_interference {bx} {by} 0"}
+checks:
+  - {check: est, key: att_source, min: 1, any: true, from: "{fault_t}", by: "{fault_t} + 3"}
+  - {check: est, key: att_source, min: 1, from: "{fault_t} + 3", to: 45}
+  - {check: active_sensor, sensor: mag, name: SIM_MAG2, by: "{fault_t} + 6"}
+  - {check: tilt_error_below, deg: 4, from: "{fault_t} + 4"}
+  - {check: yaw_error_below, deg: 8}
+  - {check: max_tilt_below, deg: 25}
+  - {check: alt_between, from: 8, to: 45, min: 2.0, max: 9}
+  - {check: failsafe, action: NONE}

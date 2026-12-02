@@ -150,3 +150,11 @@ middle of a manoeuvre it is right every time. This is in the detector
 - The bandwidth defaults come from the simulated quad. On a real airframe, fly with
   `ATUNE_ENABLE = 1`, check the scales in the log, and save them only if the flight
   felt right.
+
+## With the gyro filters
+
+The tuner watches the same rates the rate loop uses, after the gyro notch and
+low-pass, and its oscillation detector only looks at 4-30 Hz (`osc_max_hz`). It
+used to see motor vibration in the raw gyro as the loop ringing and cut the gains
+to 60 %. With heavy vibration it may still not find a clean enough fit to raise
+the gains; it then stays on the saved gains (`quad_combo_tune_vibration`).

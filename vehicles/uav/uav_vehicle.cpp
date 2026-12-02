@@ -246,6 +246,7 @@ math::Vector3f UAVVehicle::filtered_rates(float dt) {
 void UAVVehicle::run_attitude(float target_roll, float target_pitch, float target_yaw_rate, float dt, bool integrate) {
     const auto& state = get_state();
     const math::Vector3f rates = filtered_rates(dt);
+    _rate_fb = rates;
     // Angle error -> desired body rate (P only), rate error -> torque demand (PID)
     const float desired_roll_rate = _roll_angle_pid.update(target_roll, state.euler_rad.x, dt, integrate);
     const float desired_pitch_rate = _pitch_angle_pid.update(target_pitch, state.euler_rad.y, dt, integrate);
@@ -705,7 +706,10 @@ void UAVVehicle::step(float dt) {
     if (status != control::AllocationStatus::NOMINAL && status != control::AllocationStatus::DEGRADED) return;
     // MANUAL doesn't run the land detector: there, flying = real collective.
     const bool flying = _mode == UAVFlightMode::MANUAL ? _last_throttle > 0.2f : !_landed;
-    const int m = _motor_fdi.update(*_matrix_mixer, get_state().angular_velocity, _demands.throttle, dt, flying,
+    // The gyro rates after the notch / low-pass when the rate loop ran this tick: motor
+    // vibration differentiated into angular acceleration would read as lost thrust.
+    const math::Vector3f& w = _att_ran ? _rate_fb : get_state().angular_velocity;
+    const int m = _motor_fdi.update(*_matrix_mixer, w, _demands.throttle, dt, flying,
                                     now_ms());
     if (m >= 0) declare_motor_failed(static_cast<uint8_t>(m), _motor_fdi.last_cause());
 }
@@ -864,7 +868,9 @@ void UAVVehicle::update_tuning(float dt) {
     const bool learn = flying && _mode != UAVFlightMode::MANUAL && !failsafe && !saturated && nominal &&
                        _airborne_s > 1.0f;
 
-    const auto& w = get_state().angular_velocity;
+    // The rates the rate loop itself sees (after the notch / low-pass): motor vibration
+    // the filters take out must not look like an oscillation of the loop to the tuner.
+    const math::Vector3f& w = _rate_fb;
     const float rate[3] = {w.x, w.y, w.z};
     const float u[3] = {_demands.roll, _demands.pitch, _demands.yaw};
     static const char* const AXIS[3] = {"roll", "pitch", "yaw"};

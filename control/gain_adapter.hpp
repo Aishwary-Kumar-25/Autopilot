@@ -46,6 +46,7 @@ public:
         float slew_per_s{0.6f};      // max relative scale change per second
         float b_range{8.0f};         // estimates beyond nominal * / b_range are rejected as implausible
         float osc_hz{4.0f};          // oscillation detector: high-pass on the measured rate
+        float osc_max_hz{30.0f};     // ... and low-pass: motor vibration the gyro filters leave is not the loop ringing
         float osc_rms{0.12f};        // rad/s (or the rate's unit): RMS that counts as oscillation
         float osc_min_hz{3.0f};      // ... only if it keeps reversing at least this often
         float osc_hold_s{1.0f};      // ... sustained this long
@@ -122,6 +123,7 @@ private:
 
     // Oscillation detector
     float _e_lp{0.0f};
+    float _e_vlp{0.0f};       // rate, low-passed at osc_max_hz
     float _e_prev_hp{0.0f};   // sign state of the trigger (+1 / -1)
     float _cross_rate{0.0f};   // sign reversals per second (low-passed)
     float _osc_ms{0.0f};

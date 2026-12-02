@@ -8,10 +8,12 @@ the ROS install). The details are in [ROS2_SIMULATOR.md](ROS2_SIMULATOR.md).
 
 - `autopilot_sitl`: the real firmware (estimator, controllers, mixer, failsafes) with
   simulated sensors and a simple physics model of a quad, hexa, rover, boat or ROV.
-- 21 scenario files: GPS loss, two kinds of GPS spoofing, IMU/baro faults, gyro
+- 40 scenario files: GPS loss, two kinds of GPS spoofing, IMU/baro faults, gyro
   faults caught by the backup attitude estimator, compass interference (two
-  compasses, in-flight recalibration), wind gusts, RC loss, motor
-  failure, missions, rover, boat, sub, vehicle switch. Each one
+  compasses, in-flight recalibration), wind gusts, RC loss, motor failure,
+  missions, predictive return home (battery, GPS fading), vision safe landing,
+  gyro notch filters, adaptive tuning, a few that combine several of these,
+  rover, boat, sub, vehicle switch. Each one
   says what happens and what must hold, and prints PASS/FAIL.
 - A ROS 2 package that publishes everything as ROS topics, shows it in RViz,
   records rosbags and writes datasets.
@@ -48,19 +50,19 @@ C++17 compiler and `pip install pyyaml`.
 cd ~/Autopilot && tools/sim_demo.sh
 ```
 
-It builds the firmware, runs the 22 C++ test programs, runs every scenario once,
+It builds the firmware, runs the 29 C++ test programs, runs every scenario once,
 runs 16 randomized ones, and then flies the slow-GPS-spoof scenario live in RViz.
-Everything up to the RViz part takes about 10 s after the first build.
+Everything up to the RViz part takes about 40 s after the first build.
 
 What you should see:
 
 ```
 == 2/4 Unit and SITL tests (C++)
-100% tests passed, 0 tests failed out of 23
+100% tests passed, 0 tests failed out of 29
 == 3/4 Scenario suite: every scenario once, nominal values
 PASS  boat_current                         1501 samples
 ...
-21/21 passed in 6.0 s
+40/40 passed in 28 s
 Randomized: the slow-spoof and gust scenarios, 8 runs each (wind, timing, noise vary)
 16/16 passed in 4.0 s
 == 4/4 Live: slow GPS spoofing, with ROS 2

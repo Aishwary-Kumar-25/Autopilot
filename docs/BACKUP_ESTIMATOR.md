@@ -114,3 +114,14 @@ disagreement and both referee scores.
 - Telemetry fields for datasets: `est.att_disagree`, `est.ref_err_primary`,
   `est.ref_err_backup`, `est.rate_err_primary`, `est.rate_err_backup`,
   `est.backup_q.*`, `est.backup_imu`, `est.att_switches`.
+
+## With the other December features
+
+- **Weak GPS:** the backup and the referee use GPS acceleration only with HDOP ≤ 2
+  and 6+ satellites (`KIN_MAX_HDOP`, `KIN_MIN_SATS`). Past that, GPS velocity
+  differences are mostly noise (in `quad_gps_fade` they tilted the backup 9° and
+  caused a false switch), so both run as they do without GPS.
+- **Compass monitor:** the magnetometer rate referee takes the active compass even
+  when the compass monitor has set it aside, because the monitor judges compasses
+  against the flown attitude, which a gyro fault makes wrong. The referee restarts
+  its window on a compass failover or an offset relearn.

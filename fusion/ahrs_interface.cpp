@@ -308,7 +308,14 @@ void SensorFusion::update_attitude(float dt) {
         _drag_active = false;
         if (!finite3(_gyro_bias)) _gyro_bias = math::Vector3f(0, 0, 0);
     }
-    update_rate_referee(gyro, _backup_imu->get_gyro() - _backup.gyro_bias(), use_mag ? compass : nullptr, dt);
+    // The rate referee takes the compass even when the compass monitor has set it aside:
+    // the monitor's dip and heading checks use the flown attitude, so a gyro fault on the
+    // primary makes good compasses look wrong within half a second, which would take away
+    // the very referee that catches the fault. The referee only uses changes of the field
+    // over a short window, compared alike for both estimators, so a disturbance raises
+    // both scores and blocks a switch rather than causing one.
+    const bool rate_mag = compass && _sensors->verdict(compass) != drivers::SensorHealth::FAILED;
+    update_rate_referee(gyro, _backup_imu->get_gyro() - _backup.gyro_bias(), rate_mag ? compass : nullptr, dt);
     select_estimator(q_primary, primary_ok, accel, dt);
 
     if (_source) {
@@ -362,7 +369,16 @@ void SensorFusion::update_gps_kinematics() {
         return;
     }
     const auto& d = gps->get_data();
-    if (d.fix_type < 3 || d.timestamp_ms == _kin_gps_ms) return;
+    // A poor fix (see KIN_MAX_HDOP): pretend there is no GPS. Receivers that don't report
+    // HDOP or satellites (DroneCAN Fix2 here) leave 99.99 / 0: not reported, not poor.
+    const bool hdop_poor = d.hdop > KIN_MAX_HDOP && d.hdop < 50.0f;
+    const bool sats_poor = d.satellites > 0 && d.satellites < KIN_MIN_SATS;
+    if (d.fix_type < 3 || hdop_poor || sats_poor) {
+        _kin_have_prev = false;
+        _kin_valid = false;
+        return;
+    }
+    if (d.timestamp_ms == _kin_gps_ms) return;
     const uint32_t prev_ms = _kin_gps_ms;
     _kin_gps_ms = d.timestamp_ms;
     if (_kin_have_prev) {

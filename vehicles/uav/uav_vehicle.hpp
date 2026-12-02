@@ -267,6 +267,7 @@ private:
     bool _att_ran{false};            // run_attitude() ran this step (rate loops active)
     bool _alt_ctl_ran{false};        // the climb-rate loop ran this step
     float _rate_sp[3]{0, 0, 0};      // rate setpoints of the last run_attitude()
+    math::Vector3f _rate_fb{0, 0, 0}; // gyro rates (after the gyro filters) the rate loop used last
     float _airborne_s{0.0f};
     void configure_tuning();
     void update_tuning(float dt);
