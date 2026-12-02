@@ -29,7 +29,7 @@ mkdir build && cd build && cmake .. && make -j && ctest --output-on-failure
 
 ## 3. Estimation (commits 1 and 2)
 
-- Madgwick is the primary attitude estimator. A complementary filter runs alongside it as a dissimilar backup, and a selector chooses between them.
+- Madgwick is the primary attitude estimator. A dissimilar backup runs alongside it, and a selector chooses between them. (The backup was a complementary filter on the same IMU; it is now a Kalman filter on the second IMU, see "Backup attitude estimator" at the end and docs/BACKUP_ESTIMATOR.md.)
 - GPS-aided attitude (commit 3, details in section 10). With GPS velocity, the primary estimator stops using the accelerometer as a gravity reference. It compares the change in GPS velocity with the integrated accelerometer over the same window instead. The backup filter still subtracts the GPS-derived acceleration from the accelerometer.
 - Without GPS, a flying multicopter now gets its tilt from a rotor-drag model, and the gyro bias is learned online (commit 8, at the end).
 - Madgwick's gain is high during alignment and drops to 0.03 in flight. The backup filter has a 4 s time constant. Multirotor accelerometers barely see sustained tilt, so higher gains dragged the estimate toward level. The SITL test measured this.
@@ -572,3 +572,30 @@ Full write-up: [PRIORITY_AND_FILTERS.md](PRIORITY_AND_FILTERS.md).
 - Tests: `test_gyro_filter` (44 checks) and `test_priority` (35 checks). ctest
   passes 23/23, and the 20 scenarios pass 20/20.
 
+---
+
+# Backup attitude estimator (Amay's idea)
+
+Details, numbers and limits: [BACKUP_ESTIMATOR.md](BACKUP_ESTIMATOR.md).
+
+- **Why:** a gyro offset of 9-17 °/s on one of two IMUs (under the IMU consistency
+  limit) crashed 18 of 20 simulated hovers, and a 46 °/s offset crashed all 20: the
+  consistency check marked both IMUs DEGRADED, "no healthy IMU" made the attitude
+  invalid and the motors stopped. The old backup (complementary filter) used the
+  same IMU, so it went wrong together with the primary.
+- **Backup** (`fusion/backup_ekf.*`): 6-state error-state Kalman filter (attitude +
+  own gyro bias), on the second IMU, with its own GPS-differenced acceleration and
+  a heading-only compass update. Shares nothing with the primary.
+- **Selector** (`SensorFusion::select_estimator`): a specific-force referee (GPS
+  acceleration + gravity vs. the accelerometer) for the attitude, and a magnetometer
+  rate referee for each estimator's gyro. The backup takes over on a bad rate, on a
+  tilt disagreement > 8° that the referee blames on the primary, or on NaN; the
+  rate loop then uses the backup's IMU too. The primary returns after 10 s of
+  agreement. GCS STATUSTEXT on each switch.
+- **Sensor manager:** DEGRADED IMUs (disagreeing with another IMU) still count as
+  working for the failsafe and the estimator (`has_working_imu()`); arming still
+  needs a HEALTHY one.
+- **Tests:** `tests/test_backup_estimator.cpp` (48 checks), scenarios
+  `quad_gyro_drift`, `quad_gyro_drift_no_gps`, `quad_imu_gyro_offset`
+  (20/20 randomized each). No switches in 270 randomized runs of the scenarios that
+  were already there.

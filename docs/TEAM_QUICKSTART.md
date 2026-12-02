@@ -8,8 +8,9 @@ the ROS install). The details are in [ROS2_SIMULATOR.md](ROS2_SIMULATOR.md).
 
 - `autopilot_sitl`: the real firmware (estimator, controllers, mixer, failsafes) with
   simulated sensors and a simple physics model of a quad, hexa, rover, boat or ROV.
-- 15 scenario files: GPS loss, two kinds of GPS spoofing, IMU/baro/compass faults,
-  wind gusts, RC loss, motor failure, rover, boat, sub, vehicle switch. Each one
+- 21 scenario files: GPS loss, two kinds of GPS spoofing, IMU/baro/compass faults,
+  gyro faults caught by the backup attitude estimator, wind gusts, RC loss, motor
+  failure, missions, rover, boat, sub, vehicle switch. Each one
   says what happens and what must hold, and prints PASS/FAIL.
 - A ROS 2 package that publishes everything as ROS topics, shows it in RViz,
   records rosbags and writes datasets.
@@ -46,7 +47,7 @@ C++17 compiler and `pip install pyyaml`.
 cd ~/Autopilot && tools/sim_demo.sh
 ```
 
-It builds the firmware, runs the 20 C++ test programs, runs every scenario once,
+It builds the firmware, runs the 22 C++ test programs, runs every scenario once,
 runs 16 randomized ones, and then flies the slow-GPS-spoof scenario live in RViz.
 Everything up to the RViz part takes about 10 s after the first build.
 
@@ -58,7 +59,7 @@ What you should see:
 == 3/4 Scenario suite: every scenario once, nominal values
 PASS  boat_current                         1501 samples
 ...
-15/15 passed in 3.4 s
+21/21 passed in 6.0 s
 Randomized: the slow-spoof and gust scenarios, 8 runs each (wind, timing, noise vary)
 16/16 passed in 4.0 s
 == 4/4 Live: slow GPS spoofing, with ROS 2

@@ -406,7 +406,8 @@ class AutopilotBridge(Node):
         s = DiagnosticStatus()
         s.name = "autopilot/estimator"
         src = {0: "baro", 1: "GPS (baro lost)"}.get(est.get("alt_source"), "none")
-        s.level = DiagnosticStatus.ERROR if _truthy(est.get("gps_rejected")) else (
+        backup = est.get("att_source") == 1
+        s.level = DiagnosticStatus.ERROR if (_truthy(est.get("gps_rejected")) or backup) else (
             DiagnosticStatus.OK if est.get("alt_source") == 0 else DiagnosticStatus.WARN)
         if _truthy(est.get("gps_spoof")):
             gps = "GPS ignored until landed (disagrees with drag model: slow spoofing?), "
@@ -414,12 +415,19 @@ class AutopilotBridge(Node):
             gps = "GPS rejected (glitch/spoofing), "
         else:
             gps = ""
-        s.message = gps + "height: " + src
+        att = ("attitude: BACKUP estimator (%s), " % est.get("backup_imu", "")) if backup else ""
+        s.message = att + gps + "height: " + src
         s.values = [KeyValue(key="gps_glitches", value=str(est.get("gps_glitches", 0))),
                     KeyValue(key="tilt_aiding", value=str(est.get("tilt_aiding", ""))),
                     KeyValue(key="attitude_source", value=str(est.get("att_source", ""))),
                     KeyValue(key="gps_spoof_suspected", value=str(_truthy(est.get("gps_spoof")))),
-                    KeyValue(key="drag_tilt_disagree_deg", value="%.2f" % _f(est.get("drag_disagree")))]
+                    KeyValue(key="drag_tilt_disagree_deg", value="%.2f" % _f(est.get("drag_disagree"))),
+                    KeyValue(key="backup_imu", value=str(est.get("backup_imu", ""))),
+                    KeyValue(key="primary_backup_disagree_deg", value="%.2f" % _f(est.get("att_disagree"))),
+                    KeyValue(key="referee_tilt_err_deg", value="%.2f / %.2f" % (_f(est.get("ref_err_primary")),
+                                                                               _f(est.get("ref_err_backup")))),
+                    KeyValue(key="referee_rate_err", value="%.3f / %.3f" % (_f(est.get("rate_err_primary")),
+                                                                           _f(est.get("rate_err_backup"))))]
         arr.status.append(s)
         return arr
 

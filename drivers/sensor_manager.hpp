@@ -70,6 +70,17 @@ public:
     GPSSensor* get_active_gps() const { return _active_gps; }
 
     bool has_healthy_imu() const;
+    /**
+     * The active IMU still delivers sane data: HEALTHY, or DEGRADED only because it
+     * disagrees with another IMU. With two IMUs a disagreement can't say which one is
+     * wrong (both are marked DEGRADED); the estimator then decides, so flight must go on.
+     */
+    bool has_working_imu() const;
+    /** A sensor that delivers sane data (HEALTHY or DEGRADED), see has_working_imu(). */
+    bool is_working(const Sensor* s) const {
+        const SensorHealth v = verdict(s);
+        return v == SensorHealth::HEALTHY || v == SensorHealth::DEGRADED;
+    }
     bool has_healthy_baro() const;
     bool has_healthy_compass() const;
     bool has_healthy_gps() const;

@@ -142,7 +142,9 @@ void VehicleBase::step(float dt) {
         in.rc_ever_received = _rc_received;
         in.battery_voltage = _battery_voltage;
         in.attitude_valid = get_state().attitude_valid;
-        in.imu_usable = _sensors->has_healthy_imu();
+        // Two IMUs that disagree are both DEGRADED; the estimators pick the right one.
+        // Only an IMU that delivers nothing sane is a reason to cut the motors.
+        in.imu_usable = _sensors->has_working_imu();
         in.actuator_failure = actuator_failure_needs_land();
         in.rc_optional = rc_optional();
         fs = _failsafe.update(in);

@@ -518,6 +518,12 @@ void GcsLink::detect_events() {
         if (st.gps_spoof_suspected) send_statustext(MAV_SEVERITY_CRITICAL, "GPS vs drag tilt mismatch: GPS ignored (spoof?)");
         _last_gps_spoof = st.gps_spoof_suspected;
     }
+    if (st.attitude_source != _last_att_source) {
+        send_statustext(st.attitude_source ? MAV_SEVERITY_CRITICAL : MAV_SEVERITY_NOTICE,
+                        st.attitude_source ? "Attitude: primary estimator failed its checks, backup in control"
+                                           : "Attitude: primary estimator agrees again, back in control");
+        _last_att_source = st.attitude_source;
+    }
     if (st.gps_rejected != _last_gps_rejected) {
         if (!st.gps_spoof_suspected || !st.gps_rejected) {
             send_statustext(st.gps_rejected ? MAV_SEVERITY_CRITICAL : MAV_SEVERITY_NOTICE,

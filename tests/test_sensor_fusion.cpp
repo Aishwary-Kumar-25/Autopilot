@@ -121,10 +121,12 @@ int main() {
     CHECK_NEAR(-fusion.get_state().linear_accel_ned.z, 2.0, 0.05);
     std::cout << "  -> Upward accel seen as " << -fusion.get_state().linear_accel_ned.z << " m/s^2 up [PASSED]\n";
 
-    // Test 5: dissimilar backup estimator takes over when the primary is corrupted
+    // Test 5: the selector prefers the primary once both estimators agree. (The
+    // instant 30 deg "teleports" above, with a still gyro, may have handed control to
+    // the faster backup; the primary returns after agreeing for RETURN_TIME_S.)
     std::cout << "\n[Step 5] Estimator selector prefers the primary while both agree...\n";
     mock_imu->set_data(math::Vector3f(0.0f, 0.0f, -9.80665f), math::Vector3f(0.0f, 0.0f, 0.0f));
-    for (int i = 0; i < 300; ++i) fusion.update(0.01f);
+    for (int i = 0; i < 1500; ++i) fusion.update(0.01f);
     CHECK(fusion.get_state().attitude_source == 0);
     std::cout << "  -> Primary in use while estimators agree [PASSED]\n";
 

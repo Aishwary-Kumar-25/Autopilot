@@ -4,15 +4,15 @@
 #include <cmath>
 #include "madgwick.hpp"
 #include "complementary.hpp"
+#include "backup_ekf.hpp"
 #include "drivers/sensor_manager.hpp"
 
 namespace autopilot {
 namespace fusion {
 
 /**
- * Simple tilt/heading complementary filter. Used as the backup attitude
- * estimator: a deliberately different algorithm from Madgwick with no shared
- * state, so a bug or divergence in one is unlikely to hit the other.
+ * Simple tilt/heading complementary filter. Used for the initial alignment at rest
+ * (tau_s = 0: snap to accel + mag) and for the accelerometer tilt formula.
  */
 struct ComplementaryAttitude {
     float roll{0.0f}, pitch{0.0f}, yaw{0.0f};
@@ -57,10 +57,23 @@ struct ComplementaryAttitude {
  *      3. corrects heading only (never tilt) from the tilt-compensated magnetometer.
  *    Comparing integrals over matched windows avoids the lag of differentiating GPS
  *    velocity, which otherwise points the correction the wrong way in a turn.
- *  - Backup attitude: ComplementaryAttitude, with the GPS-derived acceleration simply
- *    subtracted from the accelerometer (a deliberately different method).
- *  - Selector: if the two disagree on tilt by > SWITCH_DEG for > SWITCH_TIME_S, the
- *    one closer to the (filtered) accelerometer tilt wins. NaN always loses.
+ *  - Backup attitude: BackupEkf, a 6-state error-state Kalman filter (attitude +
+ *    its own gyro bias), fed from a DIFFERENT IMU than the primary when the vehicle
+ *    has two, with GPS acceleration it differentiates itself. Nothing is shared with
+ *    the primary (see backup_ekf.hpp for the list of differences).
+ *  - Selector: the two are compared all the time. A referee that belongs to neither
+ *    (the active IMU's specific-force direction vs. the direction each estimate
+ *    predicts from GPS acceleration and gravity, low-passed) scores both. The
+ *    backup takes over when the two disagree on tilt by > SWITCH_DEG for
+ *    SWITCH_TIME_S and the referee says the primary is worse by SWITCH_MARGIN_DEG.
+ *    The primary comes back after agreeing again for RETURN_TIME_S. A NaN primary
+ *    always loses and is re-initialised from the backup. While the backup flies,
+ *    angular_velocity comes from the backup's IMU minus the backup's bias, so the
+ *    rate loop also stops using the suspect gyro.
+ *    Limit: a flying multirotor without GPS has no independent tilt reference (its
+ *    accelerometer reads thrust + drag, and the drag model is the primary's own), so
+ *    there the referee pauses and the primary keeps flying unless it goes NaN. Without
+ *    GPS on the ground or on a rover/boat the referee is the accelerometer, low-passed.
  *  - Altitude: 3rd-order baro/accel complementary filter. While the baro works, the
  *    offset between GPS altitude and the estimate is learned; if the baro fails, GPS
  *    altitude (minus that offset) takes over as the height reference, with a slower
@@ -78,8 +91,33 @@ struct ComplementaryAttitude {
  */
 class SensorFusion {
 public:
-    static constexpr float SWITCH_DEG = 20.0f;
+    // Estimator selection (primary vs. backup)
+    static constexpr float SWITCH_DEG = 8.0f;            // tilt disagreement before the referee is asked
     static constexpr float SWITCH_TIME_S = 0.5f;
+    static constexpr float SWITCH_MARGIN_DEG = 3.0f;     // referee: primary must be this much worse
+    // IMU dispute (the two IMUs' gyros disagree beyond the consistency limit, so one
+    // of them is wrong by > 20 deg/s): same test, much tighter.
+    static constexpr float DISPUTE_DEG = 4.0f;
+    static constexpr float DISPUTE_TIME_S = 0.1f;
+    static constexpr float DISPUTE_MARGIN_DEG = 2.0f;
+    static constexpr float REF_TAU_DISPUTE_S = 0.15f;
+    // Rate referee (magnetometer): each estimator's body rate must predict how the
+    // earth's field turns in the body over RATE_WINDOW_S.
+    static constexpr float RATE_WINDOW_S = 0.2f;
+    static constexpr float RATE_TAU_S = 0.4f;
+    static constexpr float RATE_MARGIN = 0.1f;           // rad/s: primary's rate this much worse
+    static constexpr float RATE_OK_MAX = 0.08f;          // rad/s: ... and the backup's is believable
+    static constexpr float RATE_SWITCH_TIME_S = 0.2f;
+    static constexpr float RATE_RETURN_MARGIN = 0.03f;
+    static constexpr float RATE_STALE_S = 1.0f;
+    static constexpr float RETURN_DEG = 3.0f;
+    static constexpr float RETURN_TIME_S = 10.0f;
+    static constexpr float REF_TAU_GPS_S = 0.5f;         // referee low-pass with GPS acceleration
+    static constexpr float REF_TAU_NO_GPS_S = 8.0f;      // without (not a flying multirotor): average of accel
+    static constexpr float REF_MAX_RATE = 1.0f;          // rad/s: without GPS, paused during fast rotation
+    static constexpr float REF_STALE_S = 5.0f;           // referee unused if not updated this long
+    static constexpr uint32_t KIN_ACCEL_MAX_AGE_MS = 500; // GPS acceleration given to the backup
+    static constexpr float KIN_ACCEL_MAX = 15.0f;        // m/s^2: larger GPS "accelerations" are glitches
     // Madgwick gain: high right after alignment for fast convergence, then low so
     // sustained manoeuvre accelerations don't pull the attitude toward level.
     static constexpr float BETA_ALIGN = 0.1f;
@@ -180,6 +218,14 @@ public:
 
     const VehicleState& get_state() const { return _state; }
     uint32_t estimator_switches() const { return _switches; }
+    /** Backup estimator (read-only, for tests and telemetry). */
+    const BackupEkf& backup() const { return _backup; }
+    /** IMU the backup estimator runs on (the second IMU if there is one). */
+    const drivers::IMUSensor* backup_imu() const { return _backup_imu; }
+    /** Referee score, deg: how far each estimate is from the measured specific force (0 primary, 1 backup). */
+    float referee_error_deg(int i) const { return _ref_err[i] * 57.29578f; }
+    /** Rate referee score, rad/s: how badly each estimator's body rate predicts the magnetometer. */
+    float rate_referee_error(int i) const { return _rate_err[i]; }
     /** True while the primary attitude is being corrected from GPS velocity. */
     bool gps_aiding() const { return _gps_aiding; }
     /** True while new GPS fixes are rejected as inconsistent with the IMU. */
@@ -227,15 +273,35 @@ public:
 private:
     drivers::SensorManager* _sensors{nullptr};
     MadgwickFilter _attitude_filter{0.1f};
-    ComplementaryAttitude _backup;
+    BackupEkf _backup;
+    drivers::IMUSensor* _backup_imu{nullptr};
     AltitudeEstimator _alt_estimator{2.5f};
     VehicleState _state;
 
     bool _aligned{false};
     float _disagree_time{0.0f};
+    float _return_time{0.0f};
     uint8_t _source{0};
     uint32_t _switches{0};
-    float _acc_roll_lp{0.0f}, _acc_pitch_lp{0.0f};
+    float _ref_err[2]{0.0f, 0.0f};          // referee tilt error (rad), primary / backup
+    math::Vector3f _ref_vec[2]{};           // low-passed direction residual (body, unit vectors)
+    // Rate referee (magnetometer)
+    math::Vector3f _rate_pred[2]{};         // field predicted by each estimator's rate since the window start
+    math::Vector3f _rate_vec[2]{};          // low-passed rate residual (rad/s, body)
+    float _rate_err[2]{0.0f, 0.0f};
+    float _rate_win_s{0.0f};
+    bool _rate_win_active{false};
+    uint32_t _rate_mag_count{0};
+    float _rate_age_s{1e9f};
+    float _rate_bad_time{0.0f};
+    float _ref_age_s{1e9f};                 // since the referee was last updated
+    // GPS acceleration for the backup and the referee (own differencing, not the primary's windows)
+    uint32_t _kin_gps_ms{0};
+    math::Vector3f _kin_prev_vel{0, 0, 0};
+    bool _kin_have_prev{false};
+    math::Vector3f _kin_accel{0, 0, 0};
+    uint32_t _kin_accel_ms{0};
+    bool _kin_valid{false};
 
     // GPS
     bool _have_home{false};
@@ -319,6 +385,11 @@ private:
     const void* _baro_ref_src{nullptr}; // barometer the reference belongs to
 
     void update_attitude(float dt);
+    void update_gps_kinematics();
+    drivers::IMUSensor* pick_backup_imu(drivers::IMUSensor* primary) const;
+    void update_rate_referee(const math::Vector3f& w_primary, const math::Vector3f& w_backup,
+                             const drivers::CompassSensor* compass, float dt);
+    void select_estimator(const math::Quaternion& q_primary, bool primary_ok, const math::Vector3f& accel, float dt);
     void update_altitude(float dt);
     void update_position(float dt);
     bool gps_usable() const;

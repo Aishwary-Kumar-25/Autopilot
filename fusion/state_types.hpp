@@ -32,7 +32,10 @@ struct VehicleState {
     bool attitude_valid{false};
     bool altitude_valid{false};
     bool position_valid{false};
-    uint8_t attitude_source{0};   // 0 = primary (Madgwick), 1 = backup (complementary)
+    uint8_t attitude_source{0};   // 0 = primary (Madgwick + GPS/drag aiding), 1 = backup (Kalman filter)
+    float att_disagree_deg{0.0f}; // tilt difference between the primary and the backup estimate
+    float att_ref_err_deg[2]{0.0f, 0.0f}; // referee: tilt error of primary / backup vs. measured specific force
+    float rate_ref_err[2]{0.0f, 0.0f};    // referee: body-rate error of primary / backup vs. magnetometer (rad/s)
     uint8_t tilt_aiding{0};       // primary tilt reference: 0 = accelerometer, 1 = rotor-drag model, 2 = GPS
     math::Vector3f gyro_bias{0.0f, 0.0f, 0.0f}; // online gyro bias estimate (rad/s), already removed
     uint8_t alt_source{0};        // height reference: 0 = barometer, 1 = GPS altitude (baro lost), 255 = none

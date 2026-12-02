@@ -584,6 +584,19 @@ void SimBridge::send_telemetry() {
     j.key("gps_glitches"); j.num(st.gps_glitches);
     j.key("drag_disagree"); j.num(st.drag_tilt_disagree_deg);
     j.key("gps_spoof"); j.boolean(st.gps_spoof_suspected);
+    // Backup estimator and the selector's view
+    j.key("att_disagree"); j.num(st.att_disagree_deg);
+    j.key("ref_err_primary"); j.num(st.att_ref_err_deg[0]);
+    j.key("ref_err_backup"); j.num(st.att_ref_err_deg[1]);
+    j.key("rate_err_primary"); j.num(st.rate_ref_err[0]);
+    j.key("rate_err_backup"); j.num(st.rate_ref_err[1]);
+    if (auto* fu = _vm.get_fusion()) {
+        const auto& bq = fu->backup().attitude();
+        const double bqa[4] = {bq.q0, bq.q1, bq.q2, bq.q3};
+        j.key("backup_q"); j.arr(bqa, 4);
+        j.key("backup_imu"); j.str(fu->backup_imu() ? fu->backup_imu()->name() : "");
+        j.key("att_switches"); j.num(fu->estimator_switches());
+    }
     j.end_obj();
 
     // Raw sensor readings, exactly what the firmware's drivers handed to the estimator.

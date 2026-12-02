@@ -115,6 +115,9 @@ PASS  quad_hover                           2001 samples
 | `quad_gps_spoof` | quad | GPS velocity jumps 2-4 m/s and the fix 36 m (spoofer) | FC flags the GPS within 1 s, tilt estimate stays right, no false alarm before |
 | `quad_gps_drag` | quad | A slow spoofer drags the GPS away at 0.5-1 m/s² (passes the per-fix checks) | FC catches it within 6 s from the rotor-drag model, ignores GPS until landed, tilt error < 2° afterwards |
 | `quad_imu_failover` | quad | IMU0 drops out, freezes or returns NaN | switches to IMU1 within 2 s, keeps flying |
+| `quad_gyro_drift` | quad | IMU0's gyro picks up a 9-17 °/s offset (too small for the IMU checks) | backup estimator on IMU1 takes over within 3 s and stays, tilt error < 4°, no crash |
+| `quad_gyro_drift_no_gps` | quad | The same, with the GPS already lost | the compass rate check catches it; same limits |
+| `quad_imu_gyro_offset` | quad | IMU0's gyro jumps 46 °/s; both IMUs are marked DEGRADED | backup within 1 s, keeps hovering (this used to stop the motors) |
 | `quad_baro_failure` | quad | Barometer dies in ALT_HOLD | GPS altitude takes over, altitude held within 2-7 m |
 | `quad_compass_interference` | quad | Strong magnetic disturbance | roll/pitch unaffected |
 | `quad_wind_gust` | quad | 6 m/s gust for 5 s | estimate and altitude hold up |

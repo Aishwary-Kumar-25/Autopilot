@@ -79,7 +79,21 @@ void SensorFusion::set_drag_model(float mcoef, float bcoef) {
 
 void SensorFusion::reset() {
     _attitude_filter.reset();
-    _backup = ComplementaryAttitude{};
+    _backup.reset();
+    _backup_imu = nullptr;
+    _return_time = 0.0f;
+    _ref_err[0] = _ref_err[1] = 0.0f;
+    _ref_vec[0] = _ref_vec[1] = math::Vector3f(0, 0, 0);
+    _rate_vec[0] = _rate_vec[1] = math::Vector3f(0, 0, 0);
+    _rate_err[0] = _rate_err[1] = 0.0f;
+    _rate_age_s = 1e9f;
+    _rate_win_active = false;
+    _rate_bad_time = 0.0f;
+    _ref_age_s = 1e9f;
+    _kin_gps_ms = 0;
+    _kin_have_prev = false;
+    _kin_valid = false;
+    _kin_accel = math::Vector3f(0, 0, 0);
     _alt_estimator.reset(0.0f);
     _state = VehicleState{};
     _aligned = false;
@@ -129,7 +143,7 @@ void SensorFusion::update_attitude(float dt) {
     if (!_sensors) return;
 
     auto* imu = _sensors->get_active_imu();
-    if (!imu || !_sensors->has_healthy_imu()) {
+    if (!imu || !_sensors->has_working_imu()) {
         _state.attitude_valid = false;
         return;
     }
@@ -160,10 +174,7 @@ void SensorFusion::update_attitude(float dt) {
         init.tau_s = 0.0f;
         init.update(math::Vector3f(0, 0, 0), accel, use_mag ? &mag : nullptr, 0.0f);
         _attitude_filter.set_quaternion(math::Quaternion::from_euler(init.roll, init.pitch, init.yaw));
-        _backup.roll = init.roll;
-        _backup.pitch = init.pitch;
-        _backup.yaw = init.yaw;
-        ComplementaryAttitude::tilt_from_accel(accel, _acc_roll_lp, _acc_pitch_lp);
+        _backup.init(math::Quaternion::from_euler(init.roll, init.pitch, init.yaw), true);
         _aligned = true;
         _time_since_align = 0.0f;
         _attitude_filter.set_beta(BETA_ALIGN);
@@ -255,8 +266,18 @@ void SensorFusion::update_attitude(float dt) {
     _q_pred = propagate_gyro(q_start, gyro, dt);
     _q_pred_valid = true;
 
-    // Backup: raw (boot-calibrated) gyro, independent of the learned bias.
-    _backup.update(gyro_raw, accel_ref, use_mag ? &mag : nullptr, dt);
+    // ---- backup estimator: its own IMU (the second one if there is one), its own bias ----
+    update_gps_kinematics();
+    drivers::IMUSensor* bimu = pick_backup_imu(imu);
+    if (bimu != _backup_imu) {
+        // The bias states belong to one chip: keep the attitude, learn the bias again.
+        if (_backup.healthy()) _backup.init(_backup.attitude(), true);
+        _backup_imu = bimu;
+    }
+    if (!_backup.healthy()) _backup.init(_attitude_filter.get_quaternion(), true);
+    const bool kin_ok = _kin_valid && _now_ms - _kin_accel_ms < KIN_ACCEL_MAX_AGE_MS;
+    _backup.update(bimu->get_gyro(), bimu->get_accel(), use_mag ? &mag : nullptr, kin_ok ? &_kin_accel : nullptr,
+                   _mc_in_air, dt);
 
     // Integrate the earth-frame specific force for the GPS tilt comparison.
     {
@@ -274,49 +295,221 @@ void SensorFusion::update_attitude(float dt) {
     math::Quaternion q_primary = _attitude_filter.get_quaternion();
     const bool primary_ok = std::isfinite(q_primary.q0) && std::isfinite(q_primary.q1) &&
                             std::isfinite(q_primary.q2) && std::isfinite(q_primary.q3);
-    float ra, pa;
-    ComplementaryAttitude::tilt_from_accel(accel_ref, ra, pa);
-    const float k = std::min(1.0f, dt / 1.0f); // ~1 s low-pass on the accel tilt reference
-    _acc_roll_lp += k * wrap_pi(ra - _acc_roll_lp);
-    _acc_pitch_lp += k * (pa - _acc_pitch_lp);
-
-    uint8_t src = _source;
     if (!primary_ok) {
-        src = 1;
-        _attitude_filter.set_quaternion(math::Quaternion::from_euler(_backup.roll, _backup.pitch, _backup.yaw));
-        _q_pred_valid = false; // a reset, not a drift correction
+        // A NaN primary is restarted from the backup (a reset, not a drift correction).
+        _attitude_filter.set_quaternion(_backup.attitude());
+        _q_pred_valid = false;
         _drag_active = false;
         if (!finite3(_gyro_bias)) _gyro_bias = math::Vector3f(0, 0, 0);
-    } else {
-        float pr, pp, py;
-        q_primary.to_euler(pr, pp, py);
-        const float disagree = std::max(std::fabs(wrap_pi(pr - _backup.roll)), std::fabs(pp - _backup.pitch));
-        _disagree_time = disagree > SWITCH_DEG * PI_F / 180.0f ? _disagree_time + dt : 0.0f;
-        if (_disagree_time > SWITCH_TIME_S) {
-            const float err_p = std::fabs(wrap_pi(pr - _acc_roll_lp)) + std::fabs(pp - _acc_pitch_lp);
-            const float err_b = std::fabs(wrap_pi(_backup.roll - _acc_roll_lp)) + std::fabs(_backup.pitch - _acc_pitch_lp);
-            src = err_b < err_p ? 1 : 0;
-        } else if (_disagree_time == 0.0f) {
-            src = 0; // estimators agree again: prefer primary
-        }
     }
-    if (src != _source) {
-        _source = src;
-        ++_switches;
-    }
+    update_rate_referee(gyro, _backup_imu->get_gyro() - _backup.gyro_bias(), use_mag ? compass : nullptr, dt);
+    select_estimator(q_primary, primary_ok, accel, dt);
 
-    _state.attitude_q = _source ? math::Quaternion::from_euler(_backup.roll, _backup.pitch, _backup.yaw) : q_primary;
+    if (_source) {
+        // The backup flies: its attitude, and its IMU's rate (minus its bias) for the rate loop.
+        _state.attitude_q = _backup.attitude();
+        _state.angular_velocity = _backup_imu->get_gyro() - _backup.gyro_bias();
+        _state.linear_accel_body = _backup_imu->get_accel();
+    } else {
+        _state.attitude_q = q_primary;
+    }
     _state.attitude_q.to_euler(_state.euler_rad.x, _state.euler_rad.y, _state.euler_rad.z);
     _state.attitude_source = _source;
     _state.tilt_aiding = static_cast<uint8_t>(_tilt_aiding);
     _state.heading_rad = _state.euler_rad.z < 0.0f ? _state.euler_rad.z + 2.0f * PI_F : _state.euler_rad.z;
 
     // Earth-frame (NED) acceleration: rotate specific force and add gravity back.
-    math::Vector3f earth_accel = body_to_ned(accel);
+    math::Vector3f earth_accel = body_to_ned(_state.linear_accel_body);
     earth_accel.z += G;
     _state.linear_accel_ned = earth_accel;
 
     _state.attitude_valid = std::isfinite(_state.euler_rad.x) && std::isfinite(_state.euler_rad.y);
+}
+
+drivers::IMUSensor* SensorFusion::pick_backup_imu(drivers::IMUSensor* primary) const {
+    // Another IMU if there is one (healthy first, else one that is only DEGRADED for
+    // disagreeing with the primary's): a gyro that drifts on one chip then only ever
+    // reaches one of the two estimators. Stay on the current one while it still works.
+    if (_backup_imu && _backup_imu != primary && _sensors->is_usable(_backup_imu)) return _backup_imu;
+    drivers::IMUSensor* degraded = nullptr;
+    for (const auto& s : _sensors->get_all_sensors()) {
+        if (!s || s->type() != drivers::SensorType::IMU || s.get() == primary) continue;
+        if (_sensors->is_usable(s.get())) return static_cast<drivers::IMUSensor*>(s.get());
+        if (!degraded && _sensors->is_working(s.get())) degraded = static_cast<drivers::IMUSensor*>(s.get());
+    }
+    return degraded ? degraded : primary;
+}
+
+void SensorFusion::update_gps_kinematics() {
+    // Vehicle acceleration from consecutive GPS velocities, while the GPS sensor is
+    // healthy and not caught spoofing. Deliberately NOT gated on the primary's per-fix
+    // consistency check: that check compares GPS with the primary's own dead reckoning,
+    // so a diverging primary rejects good GPS and would starve the backup and the referee.
+    // Single bad fixes are bounded here and de-weighted by the backup's innovation gate.
+    auto* gps = _sensors->get_active_gps();
+    if (!gps || !_sensors->has_healthy_gps() || _gps_tilt_suspect) {
+        _kin_have_prev = false;
+        _kin_valid = false;
+        return;
+    }
+    const auto& d = gps->get_data();
+    if (d.fix_type < 3 || d.timestamp_ms == _kin_gps_ms) return;
+    const uint32_t prev_ms = _kin_gps_ms;
+    _kin_gps_ms = d.timestamp_ms;
+    if (_kin_have_prev) {
+        const float gdt = static_cast<float>(d.timestamp_ms - prev_ms) * 1e-3f;
+        if (gdt > 0.02f && gdt < 1.1f) {
+            math::Vector3f a = (d.velocity_ned - _kin_prev_vel) / gdt;
+            if (!d.has_velocity_ned) a.z = 0.0f;
+            if (finite3(a) && a.length() < KIN_ACCEL_MAX) {
+                _kin_accel = a;
+                _kin_accel_ms = _now_ms;
+                _kin_valid = true;
+            }
+        }
+    }
+    _kin_prev_vel = d.velocity_ned;
+    _kin_have_prev = true;
+}
+
+void SensorFusion::update_rate_referee(const math::Vector3f& w_primary, const math::Vector3f& w_backup,
+                                       const drivers::CompassSensor* compass, float dt) {
+    // The magnetometer is a third, independent view of the rotation: a field fixed in
+    // the earth turns in the body frame as dm/dt = -w x m. Each estimator's rate (its
+    // IMU's gyro minus its own bias estimate) predicts the field over a short window;
+    // the one whose prediction misses is using a wrong gyro. A constant or slowly
+    // changing magnetic disturbance cancels (only the change over the window counts),
+    // and both are compared with the same samples, so a jump hits both alike.
+    _rate_age_s += dt;
+    if (!compass || !finite3(w_primary) || !finite3(w_backup)) {
+        _rate_win_active = false;
+        return;
+    }
+    const math::Vector3f* w[2] = {&w_primary, &w_backup};
+    if (_rate_win_active) {
+        for (int i = 0; i < 2; ++i) _rate_pred[i] -= w[i]->cross(_rate_pred[i]) * dt;
+        _rate_win_s += dt;
+    }
+    const uint32_t n = compass->sample_count();
+    if (n == _rate_mag_count) return;
+    _rate_mag_count = n;
+    const math::Vector3f m = compass->get_field_gauss();
+    const float mn = m.length();
+    if (!finite3(m) || mn < 0.05f) {
+        _rate_win_active = false;
+        return;
+    }
+    if (_rate_win_active && _rate_win_s >= RATE_WINDOW_S) {
+        const float k = std::min(1.0f, _rate_win_s / RATE_TAU_S);
+        for (int i = 0; i < 2; ++i) {
+            // rate error perpendicular to the field (rad/s), averaged as a vector so
+            // magnetometer noise averages out instead of adding a floor
+            const math::Vector3f r = (m - _rate_pred[i]) / (mn * _rate_win_s);
+            if (finite3(r)) _rate_vec[i] += (r - _rate_vec[i]) * k;
+            _rate_err[i] = _rate_vec[i].length();
+        }
+        _rate_age_s = 0.0f;
+        _rate_win_active = false;
+    }
+    if (!_rate_win_active) {
+        _rate_pred[0] = _rate_pred[1] = m;
+        _rate_win_s = 0.0f;
+        _rate_win_active = true;
+    }
+}
+
+// Tilt-only angle between two attitudes (angle between their "earth down" in body).
+static float tilt_between(const math::Quaternion& a, const math::Quaternion& b) {
+    const math::Vector3f da = a.conjugate().rotate_vector(math::Vector3f(0, 0, 1));
+    const math::Vector3f db = b.conjugate().rotate_vector(math::Vector3f(0, 0, 1));
+    const float c = da.x * db.x + da.y * db.y + da.z * db.z;
+    return std::acos(std::max(-1.0f, std::min(1.0f, c)));
+}
+
+void SensorFusion::select_estimator(const math::Quaternion& q_primary, bool primary_ok, const math::Vector3f& accel,
+                                    float dt) {
+    const bool backup_ok = _backup.healthy();
+    const math::Quaternion& q_backup = _backup.attitude();
+    // IMU dispute: the primary's IMU disagrees with the backup's (both DEGRADED by the
+    // sensor manager's gyro consistency check, which can't tell which one is wrong with
+    // two IMUs). One of the two estimators is about to go wrong fast: decide quickly.
+    auto* imu = _sensors->get_active_imu();
+    const bool imu_dispute = imu && _backup_imu && _backup_imu != imu && !_sensors->is_usable(imu);
+    const float disagree = (primary_ok && backup_ok) ? tilt_between(q_primary, q_backup) : 0.0f;
+    _state.att_disagree_deg = disagree * 180.0f / PI_F;
+
+    // Referee: the measured specific-force direction (active IMU) vs. the direction each
+    // estimate predicts, R^T (a - g), with a from GPS when it is believed, else 0.
+    const bool kin_ok = _kin_valid && _now_ms - _kin_accel_ms < KIN_ACCEL_MAX_AGE_MS;
+    const math::Vector3f a = kin_ok ? _kin_accel : math::Vector3f(0, 0, 0);
+    const math::Vector3f sf(a.x, a.y, a.z - G);
+    const float fn = accel.length();
+    _ref_age_s += dt;
+    // A flying multirotor's accelerometer reads thrust + drag: without GPS acceleration
+    // there is no reference that belongs to neither estimator (the drag model is the
+    // primary's), so the referee pauses and only a NaN primary is replaced.
+    const bool ref_usable = kin_ok || !_mc_in_air;
+    if (ref_usable && primary_ok && backup_ok && finite3(accel) && fn > 0.5f * G && fn < 1.5f * G &&
+        (kin_ok || _state.angular_velocity.length() < REF_MAX_RATE)) {
+        // While the IMUs are in dispute the referee must answer fast.
+        const float tau = kin_ok ? (imu_dispute ? REF_TAU_DISPUTE_S : REF_TAU_GPS_S) : REF_TAU_NO_GPS_S;
+        const float k = std::min(1.0f, dt / tau);
+        const math::Quaternion* qs[2] = {&q_primary, &q_backup};
+        const math::Vector3f m = accel / fn;
+        for (int i = 0; i < 2; ++i) {
+            // Low-pass the residual VECTOR (unit directions, body frame), then take its
+            // length: GPS-differenced acceleration is noisy and an averaged angle would
+            // keep a noise floor of several degrees.
+            const math::Vector3f p = qs[i]->conjugate().rotate_vector(sf);
+            const float pn = p.length();
+            if (pn < 1e-3f) continue;
+            _ref_vec[i] += (m - p / pn - _ref_vec[i]) * k;
+            const float half = std::min(1.0f, 0.5f * _ref_vec[i].length());
+            _ref_err[i] = 2.0f * std::asin(half);
+        }
+        _ref_age_s = 0.0f;
+    }
+    _state.att_ref_err_deg[0] = _ref_err[0] * 180.0f / PI_F;
+    _state.att_ref_err_deg[1] = _ref_err[1] * 180.0f / PI_F;
+    _state.rate_ref_err[0] = _rate_err[0];
+    _state.rate_ref_err[1] = _rate_err[1];
+    const bool ref_fresh = _ref_age_s < REF_STALE_S;
+
+    uint8_t src = _source;
+    if (!primary_ok) {
+        src = backup_ok ? 1 : 0;
+        _disagree_time = _return_time = 0.0f;
+    } else if (!backup_ok) {
+        src = 0;
+        _disagree_time = _return_time = 0.0f;
+    } else if (_source == 0) {
+        // (a) the primary's rate is wrong (magnetometer referee): hand over before the
+        //     attitude has even had time to diverge;
+        const bool rate_fresh = _rate_age_s < RATE_STALE_S;
+        const bool rate_worse = rate_fresh && _rate_err[0] > _rate_err[1] + RATE_MARGIN && _rate_err[1] < RATE_OK_MAX;
+        _rate_bad_time = rate_worse ? _rate_bad_time + dt : 0.0f;
+        // (b) the primary's attitude is wrong (specific-force referee).
+        const float margin = (imu_dispute ? DISPUTE_MARGIN_DEG : SWITCH_MARGIN_DEG) * PI_F / 180.0f;
+        const float limit = (imu_dispute ? DISPUTE_DEG : SWITCH_DEG) * PI_F / 180.0f;
+        const bool primary_worse = ref_fresh && _ref_err[0] > _ref_err[1] + margin;
+        _disagree_time = (disagree > limit && primary_worse) ? _disagree_time + dt : 0.0f;
+        if (_disagree_time > (imu_dispute ? DISPUTE_TIME_S : SWITCH_TIME_S) || _rate_bad_time > (imu_dispute ? 0.0f : RATE_SWITCH_TIME_S)) {
+            src = 1;
+            _return_time = 0.0f;
+        }
+    } else {
+        const bool agree = disagree < RETURN_DEG * PI_F / 180.0f && _ref_err[0] < _ref_err[1] + PI_F / 180.0f &&
+                           _rate_err[0] < _rate_err[1] + RATE_RETURN_MARGIN;
+        _return_time = agree ? _return_time + dt : 0.0f;
+        if (_return_time > RETURN_TIME_S) {
+            src = 0;
+            _disagree_time = _rate_bad_time = 0.0f;
+        }
+    }
+    if (src != _source) {
+        _source = src;
+        ++_switches;
+    }
 }
 
 void SensorFusion::learn_gyro_bias() {

@@ -448,6 +448,7 @@ bool SensorManager::i2c_addr_free_for_new_driver(uint8_t addr) {
 }
 
 bool SensorManager::has_healthy_imu() const { return _active_imu && is_usable(_active_imu); }
+bool SensorManager::has_working_imu() const { return _active_imu && is_working(_active_imu); }
 bool SensorManager::has_healthy_baro() const { return _active_baro && is_usable(_active_baro); }
 bool SensorManager::has_healthy_compass() const { return _active_compass && is_usable(_active_compass); }
 bool SensorManager::has_healthy_gps() const { return _active_gps && is_usable(_active_gps); }

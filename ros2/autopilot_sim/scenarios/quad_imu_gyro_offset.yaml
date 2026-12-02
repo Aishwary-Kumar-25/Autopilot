@@ -1,0 +1,24 @@
+name: quad_imu_gyro_offset
+description: The main IMU's gyro jumps by 46 deg/s on one axis (fault imu0 gyro_offset). With two IMUs the sensor manager sees them disagree but can't tell which one is wrong, so it marks both DEGRADED; before the backup estimator this cut the motors (no usable IMU) or flipped the quad. Now the flight continues on the degraded IMUs, the magnetometer rate check picks the good gyro within a few tenths of a second and the backup estimator on the second IMU flies the quad.
+vehicle: quad
+mode: alt_hold
+duration: 40
+vars:
+  fault_t: [10, 16]
+  wind: [0, 4]
+setup:
+  - "wind {wind} 0 0"
+events:
+  - {t: 1.0, cmd: sticks 0 0 0 0.5}
+  - {t: 1.5, cmd: arm}
+  - {t: 2.0, cmd: sticks 0 0 0 0.85}
+  - {t: 6.0, cmd: sticks 0 0 0 0.5}
+  - {t: "{fault_t}", cmd: fault imu0 gyro_offset}
+checks:
+  - {check: est, key: att_source, max: 0, to: "{fault_t}"}                       # no false switch before
+  - {check: est, key: att_source, min: 1, any: true, from: "{fault_t}", by: "{fault_t} + 1"}
+  - {check: est, key: att_source, min: 1, from: "{fault_t} + 1", to: 40}         # stays on the backup
+  - {check: tilt_error_below, deg: 4, from: "{fault_t} + 3"}
+  - {check: max_tilt_below, deg: 25}
+  - {check: alt_between, from: 8, to: 40, min: 2.0, max: 9}
+  - {check: failsafe, action: NONE}

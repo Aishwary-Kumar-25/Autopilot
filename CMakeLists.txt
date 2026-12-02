@@ -44,6 +44,7 @@ set(CORE_SOURCES
     fusion/madgwick.cpp
     fusion/complementary.cpp
     fusion/ahrs_interface.cpp
+    fusion/backup_ekf.cpp
     control/arming_handler.cpp
     control/failsafe.cpp
     control/actuator_matrix_mixer.cpp
@@ -178,6 +179,11 @@ if(BUILD_TESTS)
     add_executable(test_sitl_drag_bias tests/test_sitl_drag_bias.cpp)
     target_link_libraries(test_sitl_drag_bias PRIVATE autopilot_core pthread)
     add_test(NAME test_sitl_drag_bias COMMAND test_sitl_drag_bias)
+
+    # Dissimilar backup attitude estimator and the primary/backup selector
+    add_executable(test_backup_estimator tests/test_backup_estimator.cpp)
+    target_link_libraries(test_backup_estimator PRIVATE autopilot_core pthread)
+    add_test(NAME test_backup_estimator COMMAND test_backup_estimator)
 
     # Flight-code bugs found by the ROS 2 simulator scenarios (ros2/autopilot_sim)
     add_executable(test_sim_found_bugs tests/test_sim_found_bugs.cpp)
