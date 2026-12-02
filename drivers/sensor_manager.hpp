@@ -91,6 +91,14 @@ public:
 
     /** Tell the manager whether the vehicle is armed (enables failure latching). */
     void set_armed(bool armed) { _armed = armed; }
+    bool armed() const { return _armed; }
+
+    /**
+     * Compass cross-checks live in the estimator (fusion/compass_monitor.hpp): it needs
+     * the attitude. A compass it flags as inconsistent is DEGRADED here (not latched),
+     * so the failover moves to another compass; clearing the flag makes it usable again.
+     */
+    void set_compass_inconsistent(const Sensor* s, bool inconsistent);
 
     uint32_t failover_count() const { return _failovers; }
 
@@ -130,6 +138,7 @@ private:
         math::Vector3f last_b{0, 0, 0};
         float consistency_err{0.0f};
         bool latched_failed{false};
+        bool inconsistent{false};       // compass: flagged by the estimator's cross-checks
     };
     std::vector<Monitor> _monitors;
 

@@ -22,6 +22,16 @@ bool ArmingHandler::check_prearm(std::string& failure_reason) const {
         return false;
     }
 
+    // A compass the estimator's cross-checks flagged (disagrees with the other compass
+    // or with the Earth field): find out why before flying (steel nearby, bad calibration).
+    for (const auto& s : _sensors->get_all_sensors()) {
+        if (s && s->type() == drivers::SensorType::MAGNETOMETER &&
+            _sensors->verdict(s.get()) == drivers::SensorHealth::DEGRADED) {
+            failure_reason = std::string("PreArm: Compass inconsistent (") + s->name() + ")";
+            return false;
+        }
+    }
+
     return true;
 }
 

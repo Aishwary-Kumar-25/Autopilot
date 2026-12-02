@@ -43,6 +43,7 @@ set(CORE_SOURCES
     drivers/mag/compass_calibrator.cpp
     fusion/madgwick.cpp
     fusion/complementary.cpp
+    fusion/compass_monitor.cpp
     fusion/ahrs_interface.cpp
     fusion/backup_ekf.cpp
     control/arming_handler.cpp
@@ -201,6 +202,10 @@ if(BUILD_TESTS)
     add_test(NAME test_missions COMMAND test_missions)
 
     # MAVLink codec (golden frames from pymavlink) + GCS link behaviour
+    add_executable(test_compass_monitor tests/test_compass_monitor.cpp)
+    target_link_libraries(test_compass_monitor PRIVATE autopilot_core pthread)
+    add_test(NAME test_compass_monitor COMMAND test_compass_monitor)
+
     add_executable(test_mavlink tests/test_mavlink.cpp)
     target_link_libraries(test_mavlink PRIVATE autopilot_core pthread)
     add_test(NAME test_mavlink COMMAND test_mavlink)

@@ -79,6 +79,7 @@ void SensorFusion::set_drag_model(float mcoef, float bcoef) {
 
 void SensorFusion::reset() {
     _attitude_filter.reset();
+    _compass.reset();
     _backup.reset();
     _backup_imu = nullptr;
     _return_time = 0.0f;
@@ -88,6 +89,7 @@ void SensorFusion::reset() {
     _rate_err[0] = _rate_err[1] = 0.0f;
     _rate_age_s = 1e9f;
     _rate_win_active = false;
+    _rate_compass = nullptr;
     _rate_bad_time = 0.0f;
     _ref_age_s = 1e9f;
     _kin_gps_ms = 0;
@@ -163,8 +165,12 @@ void SensorFusion::update_attitude(float dt) {
     _state.gyro_bias = _gyro_bias;
     _state.linear_accel_body = accel;
 
+    // Compass cross-checks first, on last tick's attitude: a sample that disagrees with
+    // the other compass, the Earth field or the gyro-held heading is not fused this tick.
+    _compass.update(_sensors, _state.attitude_q, gyro, _sensors->armed(),
+                    _compass_learn_ok && _aligned && _time_since_align > ALIGN_SETTLE_S && _state.attitude_valid, dt);
     auto* compass = _sensors->get_active_compass();
-    const bool use_mag = compass && _sensors->has_healthy_compass();
+    const bool use_mag = compass && _sensors->has_healthy_compass() && _compass.sample_ok(compass);
     const math::Vector3f mag = use_mag ? compass->get_field_gauss() : math::Vector3f(0, 0, 0);
     _mag_in_use = use_mag;
 
@@ -324,6 +330,9 @@ void SensorFusion::update_attitude(float dt) {
     _state.linear_accel_ned = earth_accel;
 
     _state.attitude_valid = std::isfinite(_state.euler_rad.x) && std::isfinite(_state.euler_rad.y);
+    _state.mag_in_use = use_mag;
+    _state.mag_inconsistent = static_cast<uint8_t>(_compass.inconsistent_mask());
+    _state.mag_relearns = _compass.total_relearns();
 }
 
 drivers::IMUSensor* SensorFusion::pick_backup_imu(drivers::IMUSensor* primary) const {
@@ -389,6 +398,14 @@ void SensorFusion::update_rate_referee(const math::Vector3f& w_primary, const ma
     if (_rate_win_active) {
         for (int i = 0; i < 2; ++i) _rate_pred[i] -= w[i]->cross(_rate_pred[i]) * dt;
         _rate_win_s += dt;
+    }
+    // A compass failover or an in-flight offset relearn steps the measured field: a window
+    // spanning it would blame the step on both estimators' rates. Start a new window.
+    if (compass != _rate_compass || compass->get_cal_offset().x != _rate_cal.x ||
+        compass->get_cal_offset().y != _rate_cal.y || compass->get_cal_offset().z != _rate_cal.z) {
+        _rate_compass = compass;
+        _rate_cal = compass->get_cal_offset();
+        _rate_win_active = false;
     }
     const uint32_t n = compass->sample_count();
     if (n == _rate_mag_count) return;

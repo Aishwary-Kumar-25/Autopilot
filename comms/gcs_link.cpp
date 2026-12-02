@@ -531,6 +531,22 @@ void GcsLink::detect_events() {
         }
         _last_gps_rejected = st.gps_rejected;
     }
+    // Compasses: cross-check verdicts and in-flight offset corrections.
+    if (st.mag_inconsistent != _last_mag_incons) {
+        for (int i = 0; i < 8; ++i) {
+            const uint8_t bit = static_cast<uint8_t>(1u << i);
+            if ((st.mag_inconsistent ^ _last_mag_incons) & bit) {
+                char t[51];
+                std::snprintf(t, sizeof(t), (st.mag_inconsistent & bit) ? "Compass %d inconsistent: not used" : "Compass %d consistent again", i + 1);
+                send_statustext((st.mag_inconsistent & bit) ? MAV_SEVERITY_WARNING : MAV_SEVERITY_NOTICE, t);
+            }
+        }
+        _last_mag_incons = st.mag_inconsistent;
+    }
+    if (st.mag_relearns != _last_mag_relearns) {
+        if (st.mag_relearns > _last_mag_relearns) send_statustext(MAV_SEVERITY_NOTICE, "Compass offsets relearned in flight");
+        _last_mag_relearns = st.mag_relearns;
+    }
     if (st.alt_source != _last_alt_source) {
         send_statustext(st.alt_source == 0 ? MAV_SEVERITY_NOTICE : MAV_SEVERITY_WARNING,
                         st.alt_source == 0 ? "Height: baro" : st.alt_source == 1 ? "Height: GPS (baro lost)"

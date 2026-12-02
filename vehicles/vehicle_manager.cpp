@@ -160,6 +160,7 @@ void VehicleManager::step(float dt) {
 
     // 2. Run universal sensor fusion engine
     _fusion->set_multirotor_in_air(_active_vehicle && _active_vehicle->multirotor_in_air());
+    _fusion->set_compass_learning_allowed(_active_vehicle && _active_vehicle->compass_learning_ok());
     _fusion->update(dt);
 
     // 3. Publish fresh state to Pub/Sub middleware

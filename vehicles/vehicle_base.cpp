@@ -127,6 +127,7 @@ void VehicleBase::step(float dt) {
 
         // 2. Update universal sensor fusion engine
         _fusion->set_multirotor_in_air(multirotor_in_air());
+        _fusion->set_compass_learning_allowed(compass_learning_ok());
         _fusion->update(dt);
 
         // 3. Periodic low-rate plug-and-play sensor recovery check

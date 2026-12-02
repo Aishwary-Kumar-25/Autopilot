@@ -95,6 +95,7 @@ public:
     float get_target_altitude() const { return _target_altitude_m; }
     bool is_landed() const { return _landed; }
     bool multirotor_in_air() const override { return is_armed() && !_landed; }
+    bool compass_learning_ok() const override { return multirotor_in_air(); }   // not on the ground: motor current, steel pad
 
     /**
      * Optional rate-loop gyro filtering (both off by default):

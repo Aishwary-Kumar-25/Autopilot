@@ -151,6 +151,8 @@ private:
     bool _last_gps_spoof{false};
     uint8_t _last_att_source{0};
     uint8_t _last_alt_source{0};
+    uint8_t _last_mag_incons{0};
+    uint32_t _last_mag_relearns{0};
     bool _sensor_callback_installed{false};
 
     // Battery

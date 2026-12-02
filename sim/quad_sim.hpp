@@ -308,32 +308,50 @@ private:
 
 class SimCompass : public drivers::CompassSensor {
 public:
-    explicit SimCompass(SimContext* ctx) : _ctx(ctx) { _health = drivers::SensorHealth::HEALTHY; }
+    explicit SimCompass(SimContext* ctx, const char* name = "SIM_MAG") : _ctx(ctx), _name(name) {
+        _health = drivers::SensorHealth::HEALTHY;
+    }
     drivers::SensorType type() const override { return drivers::SensorType::MAGNETOMETER; }
-    const char* name() const override { return "SIM_MAG"; }
+    const char* name() const override { return _name; }
     bool init() override { return true; }
     void set_fault(Fault f) { _fault = f; }
     Fault fault() const { return _fault; }
-    // Body-frame field added to the reading (gauss): motor current / steel nearby.
+    // Earth field, NED, gauss (northern hemisphere, ~63 deg dip).
+    static constexpr double EARTH_N = 0.2, EARTH_E = 0.0, EARTH_D = 0.4;
+    // Body-frame field added to the reading (gauss): wiring, motor current, a magnetised
+    // part. It turns with the vehicle, so to the firmware it is a hard-iron offset.
     V3 interference;
+    // NED field added to the reading (gauss): steel structure / power line below the
+    // vehicle. Fixed to the ground: it does not turn with the vehicle. Set via the
+    // SimContext-wide value so every compass sees it.
+    const V3* anomaly{nullptr};
     bool update() override {
         if (_fault == Fault::DROPOUT) return false;
         const uint32_t now = _ctx->time->millis();
         if (_sample_count > 0 && now - _last_ms < 10) return true;
         _last_ms = now;
         if (_fault == Fault::STUCK) { record_success(now); return true; }
-        const V3 b = _ctx->model->ned_to_body(V3(0.2, 0.0, 0.4)) + interference; // gauss, northern hemisphere
-        _field = math::Vector3f(float(b.x + _ctx->noise(0.003)), float(b.y + _ctx->noise(0.003)),
-                                float(b.z + _ctx->noise(0.003)));
+        V3 earth(EARTH_N, EARTH_E, EARTH_D);
+        if (anomaly) earth = earth + *anomaly;
+        const V3 b = _ctx->model->ned_to_body(earth) + interference;
+        // Through the driver's calibration, like a real compass driver.
+        _field = apply_calibration(math::Vector3f(float(b.x + _ctx->noise(0.003)), float(b.y + _ctx->noise(0.003)),
+                                                  float(b.z + _ctx->noise(0.003))));
         _heading = heading_from_field(_field);
         record_success(now);
         return true;
     }
     const math::Vector3f& get_field_gauss() const override { return _field; }
     float get_heading_rad() const override { return _heading; }
+    /** Calibration error left over (gauss, body): what the offset should still absorb. */
+    math::Vector3f calibration_error() const {
+        const auto& o = get_cal_offset();
+        return math::Vector3f(float(interference.x) - o.x, float(interference.y) - o.y, float(interference.z) - o.z);
+    }
 
 private:
     SimContext* _ctx;
+    const char* _name;
     Fault _fault{Fault::NONE};
     uint32_t _last_ms{0};
     math::Vector3f _field{0.2f, 0.0f, 0.4f};

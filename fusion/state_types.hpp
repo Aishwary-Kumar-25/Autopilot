@@ -43,6 +43,9 @@ struct VehicleState {
     uint32_t gps_glitches{0};     // how many times GPS was rejected (glitch or spoofing), since boot
     bool gps_spoof_suspected{false}; // slow spoofing: drag model disagrees with the GPS-aided tilt; GPS ignored until landed
     float drag_tilt_disagree_deg{0.0f}; // tilt error the rotor-drag model sees in the current attitude (multirotor in air)
+    bool mag_in_use{false};       // a compass sample was fused this tick (false: heading coasts on the gyro)
+    uint8_t mag_inconsistent{0};  // bit i: compass i failed its cross-checks (fusion/compass_monitor.hpp)
+    uint32_t mag_relearns{0};     // compass offset corrections learned in flight, since boot
     uint32_t last_update_ms{0};
 };
 

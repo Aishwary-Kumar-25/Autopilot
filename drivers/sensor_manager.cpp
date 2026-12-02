@@ -133,6 +133,7 @@ void SensorManager::evaluate(Monitor& m, uint32_t now_ms) {
         } else if (s->type() == SensorType::MAGNETOMETER) {
             const auto& f = static_cast<CompassSensor*>(s)->get_field_gauss();
             if (!finite3(f) || f.length() > 8.0f) v = SensorHealth::FAILED;
+            else if (m.inconsistent) v = SensorHealth::DEGRADED;
         } else if (s->type() == SensorType::BAROMETER) {
             auto* b = static_cast<BarometerSensor*>(s);
             if (!std::isfinite(b->get_altitude_m()) || b->get_pressure_pa() < 10000.0f || b->get_pressure_pa() > 120000.0f) {
@@ -445,6 +446,10 @@ bool SensorManager::i2c_addr_free_for_new_driver(uint8_t addr) {
         return true;
     }
     return true;
+}
+
+void SensorManager::set_compass_inconsistent(const Sensor* s, bool inconsistent) {
+    if (Monitor* m = monitor_for(s)) m->inconsistent = inconsistent;
 }
 
 bool SensorManager::has_healthy_imu() const { return _active_imu && is_usable(_active_imu); }

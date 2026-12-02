@@ -301,6 +301,26 @@ void register_vehicle_params(ParamStore& store, VehicleManager& vm) {
         if (auto* fu = m->get_fusion()) fu->set_gyro_bias_learning(v > 0.5f);
         return true;
     });
+
+    // ---- compasses (fusion/compass_monitor.hpp) ----
+    // In-flight offset learning on/off.
+    store.add("COMPASS_LEARN", T::INT32, 1.0f, 0.0f, 1.0f, [m](float v) {
+        if (auto* fu = m->get_fusion()) fu->compass_monitor().set_learning_enabled(v > 0.5f);
+        return true;
+    });
+    // Hard-iron offsets (gauss, body frame) of compass 1 and 2, in the order they were
+    // found. Corrections learned in flight are written back here after landing
+    // (sync_learned_params), so they are saved with the other settings.
+    static const char* const OFS[2][3] = {{"COMPASS_OFS_X", "COMPASS_OFS_Y", "COMPASS_OFS_Z"},
+                                          {"COMPASS2_OFS_X", "COMPASS2_OFS_Y", "COMPASS2_OFS_Z"}};
+    for (int c = 0; c < 2; ++c) {
+        for (int a = 0; a < 3; ++a) {
+            store.add(OFS[c][a], T::FLOAT, 0.0f, -2.0f, 2.0f, [m, c, a](float v) {
+                if (auto* fu = m->get_fusion()) fu->compass_monitor().set_saved_offset_axis(c, a, v);
+                return true;
+            });
+        }
+    }
 }
 
 void sync_learned_params(ParamStore& store, vehicles::VehicleManager& vm) {
@@ -308,10 +328,23 @@ void sync_learned_params(ParamStore& store, vehicles::VehicleManager& vm) {
     const auto* f = vm.get_fusion();
     if (!f) return;
     const int i = store.find("EKF_DRAG_MCOEF");
-    if (i < 0) return;
-    const float stored = store.value(static_cast<size_t>(i));
-    const float learned = f->drag_mcoef();
-    if (std::fabs(learned - stored) > 0.02f * stored) store.set(static_cast<size_t>(i), learned);
+    if (i >= 0) {
+        const float stored = store.value(static_cast<size_t>(i));
+        const float learned = f->drag_mcoef();
+        if (std::fabs(learned - stored) > 0.02f * stored) store.set(static_cast<size_t>(i), learned);
+    }
+    // Compass offsets corrected in flight.
+    static const char* const OFS[2][3] = {{"COMPASS_OFS_X", "COMPASS_OFS_Y", "COMPASS_OFS_Z"},
+                                          {"COMPASS2_OFS_X", "COMPASS2_OFS_Y", "COMPASS2_OFS_Z"}};
+    for (int c = 0; c < 2; ++c) {
+        math::Vector3f o;
+        if (!f->compass_monitor().current_offset(c, o)) continue;
+        const float v[3] = {o.x, o.y, o.z};
+        for (int a = 0; a < 3; ++a) {
+            const int k = store.find(OFS[c][a]);
+            if (k >= 0 && std::fabs(store.value(static_cast<size_t>(k)) - v[a]) > 0.001f) store.set(static_cast<size_t>(k), v[a]);
+        }
+    }
 }
 
 } // namespace comms

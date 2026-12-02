@@ -5,6 +5,7 @@
 #include "madgwick.hpp"
 #include "complementary.hpp"
 #include "backup_ekf.hpp"
+#include "compass_monitor.hpp"
 #include "drivers/sensor_manager.hpp"
 
 namespace autopilot {
@@ -217,6 +218,9 @@ public:
     void update(float dt);
 
     const VehicleState& get_state() const { return _state; }
+    /** Compass cross-checks and in-flight offset learning (see compass_monitor.hpp). */
+    CompassMonitor& compass_monitor() { return _compass; }
+    const CompassMonitor& compass_monitor() const { return _compass; }
     uint32_t estimator_switches() const { return _switches; }
     /** Backup estimator (read-only, for tests and telemetry). */
     const BackupEkf& backup() const { return _backup; }
@@ -242,6 +246,8 @@ public:
      * is rotor-drag aiding used. VehicleManager sets this every loop.
      */
     void set_multirotor_in_air(bool in_air) { _mc_in_air = in_air; }
+    /** Compass offsets may be learned now (multirotor in the air, or a ground vehicle armed). */
+    void set_compass_learning_allowed(bool ok) { _compass_learn_ok = ok; }
     /** Airframe drag model. mcoef 1/s (> 0), bcoef kg/m^2 (0 disables the quadratic term). */
     void set_drag_model(float mcoef, float bcoef);
     float drag_mcoef() const { return _drag_mcoef; }
@@ -277,6 +283,7 @@ private:
     drivers::IMUSensor* _backup_imu{nullptr};
     AltitudeEstimator _alt_estimator{2.5f};
     VehicleState _state;
+    CompassMonitor _compass;
 
     bool _aligned{false};
     float _disagree_time{0.0f};
@@ -292,6 +299,8 @@ private:
     float _rate_win_s{0.0f};
     bool _rate_win_active{false};
     uint32_t _rate_mag_count{0};
+    const drivers::CompassSensor* _rate_compass{nullptr};  // compass and calibration the window started on
+    math::Vector3f _rate_cal{0, 0, 0};
     float _rate_age_s{1e9f};
     float _rate_bad_time{0.0f};
     float _ref_age_s{1e9f};                 // since the referee was last updated
@@ -347,6 +356,7 @@ private:
 
     // Rotor-drag aiding
     bool _mc_in_air{false};
+    bool _compass_learn_ok{false};
     bool _drag_enabled{true};
     bool _drag_cal_enabled{true};
     struct DragCalTrack {
